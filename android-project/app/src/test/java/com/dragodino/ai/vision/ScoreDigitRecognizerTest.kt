@@ -42,13 +42,11 @@ class ScoreDigitRecognizerTest {
     fun readsRightmostScoreGroupWhenHighScoreIsPresent() {
         val frame = FrameBuffer(480, 180)
         frame.fill(247)
-        // High score group (ignored) on left of score ROI
         var x = 340
         for (d in listOf(0, 9, 5)) {
             drawDigit(frame, d, x, 10, scale = 2, fg = 80)
             x += 12
         }
-        // Wide gap separating high score from active score
         x += 22
         for (d in listOf(0, 0, 8, 9)) {
             drawDigit(frame, d, x, 10, scale = 2, fg = 80)

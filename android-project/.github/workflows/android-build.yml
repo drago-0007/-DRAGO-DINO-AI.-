@@ -101,7 +101,8 @@ jobs:
                 echo '```text'
                 MATCHES=$(grep -nE '^> Task .* FAILED|^FAILURE:|^e: |^ERROR:|AAPT:|Execution failed for task|AssertionError|Exception|Caused by:|What went wrong|FAILED$' -A 3 "$log" | head -n 100 || true)
                 if [ -n "$MATCHES" ]; then
-                  printf '%s\n' "$MATCHES"
+                  printf '%s
+' "$MATCHES"
                 else
                   tail -n 80 "$log"
                 fi

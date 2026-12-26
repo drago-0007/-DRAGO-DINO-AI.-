@@ -21,7 +21,7 @@ const MODULE_SUMMARY: {
   {
     category: 'Build & Config',
     packageName: 'gradle / app / .github',
-    role: 'AGP 8.7.3, Kotlin 2.0.21, Compose BOM, SDK 35, JDK 17, GitHub Actions APK workflow',
+    role: 'AGP 8.7.3, Kotlin 2.0.21, Compose BOM, SDK 35, JDK 17, GitHub Actions APK workflow + failure summary',
   },
   {
     category: 'Manifest & Resources',
@@ -31,37 +31,37 @@ const MODULE_SUMMARY: {
   {
     category: 'Core',
     packageName: 'com.dragodino.ai.core',
-    role: 'Serialized permission prompts, engine StateFlow, SharedPreferences calibration store',
+    role: '6 BotMode profiles, StateFlow hub, permission evaluator, local stats & settings stores',
   },
   {
     category: 'Vision Engine',
     packageName: 'com.dragodino.ai.vision',
-    role: 'Zero-alloc luma ROI, toolbar-safe ground lock, dino mass lock, cacti/birds, HI-safe score OCR',
+    role: 'Zero-alloc luma ROI, tunable sensitivity, tight dino lock, consecutive gaps, real confidence & score OCR',
   },
   {
     category: 'Timing & Decision',
     packageName: 'com.dragodino.ai.decision',
-    role: 'EMA speed estimator, in-place TTI parameter updates, NaN guard & preserved cooldowns',
+    role: 'EMA speed estimator, confidence-gated TTI, consecutive boosts & bounded rule-based adaptive tuner',
   },
   {
     category: 'Screen Capture',
     packageName: 'com.dragodino.ai.capture',
-    role: 'Android 14+ MediaProjection service, worker-thread resets, scaled VirtualDisplay DPI',
+    role: 'Android 14–16 MediaProjection FGS, onTimeout shutdown, Emergency Stop & crash/session tracking',
   },
   {
     category: 'Accessibility Control',
     packageName: 'com.dragodino.ai.control',
-    role: 'Cross-app exit auto-pause, Chrome-only gesture gating, WindowMetrics tap coordinates',
+    role: 'Cross-app exit auto-pause, Emergency Halt, Manual Override & WindowMetrics tap coordinates',
   },
   {
     category: 'Jetpack Compose UI',
     packageName: 'com.dragodino.ai.ui',
-    role: 'Start/Pause/Resume/Stop controls, Locale-safe readouts, scrollable tuning sheet, fallback tap',
+    role: '4-tab mobile UI (Dashboard, Modes, Stats, Setup), Emergency Stop, sliders & manual fallback tap',
   },
   {
     category: 'Tests',
     packageName: 'src/test/...',
-    role: '5 JVM unit test suites: vision, timing, score OCR, speed estimator & Chrome guard',
+    role: '8 JVM unit test suites: vision, timing, modes/tuner, permissions, lifecycle, score OCR, speed & Chrome guard',
   },
 ];
 

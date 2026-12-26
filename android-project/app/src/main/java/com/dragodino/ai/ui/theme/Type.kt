@@ -10,8 +10,8 @@ val DragoTypography = Typography(
     headlineSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 22.sp,
-        lineHeight = 28.sp
+        fontSize = 21.sp,
+        lineHeight = 27.sp
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,

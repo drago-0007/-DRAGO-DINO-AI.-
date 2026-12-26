@@ -5,10 +5,11 @@ export const TESTS_AND_DOCS_FILES: ProjectFile[] = [
     path: 'app/src/test/java/com/dragodino/ai/vision/DinoVisionEngineTest.kt',
     language: 'kotlin',
     category: 'Tests',
-    summary: 'JVM unit tests validating ground detection, thick-bar rejection, Day/Night polarity, dino lock, close obstacles, cacti, birds, and blank frames.',
+    summary: 'JVM unit tests validating ground detection, thick-bar rejection, Day/Night polarity, dino lock, close obstacles, consecutive obstacles, confidence, cacti, birds, and blank frames.',
     content: `package com.dragodino.ai.vision
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -22,15 +23,13 @@ class DinoVisionEngineTest {
         val frame = FrameBuffer(480, 180)
         frame.fill(bg)
         val groundY = 148
-        // Continuous horizontal ground line
         frame.fillRect(10, groundY, 470, groundY + 2, fg)
-        // Standing dinosaur silhouette in left zone
         frame.fillRect(58, groundY - 40, 82, groundY - 2, fg)
         return frame to groundY
     }
 
     @Test
-    fun detectsDayPolarityGroundAndDino() {
+    fun detectsDayPolarityGroundDinoAndConfidence() {
         val (frame, expectedGround) = baseScene(bg = 247, fg = 83)
         val result = engine.analyze(frame, timestampMs = 1000L)
 
@@ -40,12 +39,12 @@ class DinoVisionEngineTest {
         assertNotNull(result.dinoBounds)
         assertEquals(DinoPosture.STANDING, result.dinoPosture)
         assertTrue(result.obstacles.isEmpty())
+        assertTrue("Expected meaningful confidence, got \${result.confidence}", result.confidence >= 0.7f)
     }
 
     @Test
     fun ignoresThickSolidToolbarWhenLocatingGround() {
         val (frame, expectedGround) = baseScene(bg = 247, fg = 83)
-        // Thick solid toolbar band below ground (should be rejected as a slab)
         frame.fillRect(0, 158, 480, 178, 83)
 
         val result = engine.analyze(frame, timestampMs = 1000L)
@@ -56,19 +55,30 @@ class DinoVisionEngineTest {
     @Test
     fun detectsCloseObstacleNearDinosaurNose() {
         val (frame, groundY) = baseScene(bg = 247, fg = 80)
-        // Small cactus only 4 pixels ahead of dino right edge (x = 82)
         frame.fillRect(86, groundY - 26, 98, groundY - 2, 80)
 
         val result = engine.analyze(frame, timestampMs = 1000L)
         assertNotNull(result.nearestObstacle)
         assertEquals(ObstacleKind.SMALL_CACTUS, result.nearestObstacle!!.kind)
-        assertTrue(result.nearestObstacle!!.distanceFromDinoPx <= 6)
+        assertTrue("Expected distance <= 6, got \${result.nearestObstacle!!.distanceFromDinoPx}", result.nearestObstacle!!.distanceFromDinoPx <= 6)
+    }
+
+    @Test
+    fun detectsConsecutiveObstaclesAndGap() {
+        val (frame, groundY) = baseScene(bg = 247, fg = 75)
+        frame.fillRect(190, groundY - 26, 204, groundY - 2, 75)
+        frame.fillRect(252, groundY - 26, 266, groundY - 2, 75)
+
+        val result = engine.analyze(frame, timestampMs = 1000L)
+        assertEquals(2, result.obstacles.size)
+        assertTrue(result.hasConsecutiveObstacle)
+        assertNotNull(result.consecutiveGapPx)
+        assertTrue(result.consecutiveGapPx!! in 40..55)
     }
 
     @Test
     fun detectsNightPolarityAndSmallCactus() {
         val (frame, groundY) = baseScene(bg = 18, fg = 230)
-        // Small grounded cactus ahead of the dinosaur
         frame.fillRect(240, groundY - 26, 252, groundY - 2, 230)
 
         val result = engine.analyze(frame, timestampMs = 1000L)
@@ -76,6 +86,7 @@ class DinoVisionEngineTest {
         assertNotNull(result.nearestObstacle)
         assertEquals(ObstacleKind.SMALL_CACTUS, result.nearestObstacle!!.kind)
         assertTrue(result.nearestObstacle!!.distanceFromDinoPx > 140)
+        assertFalse(result.hasConsecutiveObstacle)
     }
 
     @Test
@@ -94,25 +105,24 @@ class DinoVisionEngineTest {
     @Test
     fun distinguishesMidHeightBirdFromHighBird() {
         val (midFrame, groundY) = baseScene(bg = 247, fg = 70)
-        // Mid-height bird floating ~32 px above ground (18% of 180px height)
         midFrame.fillRect(280, groundY - 54, 308, groundY - 32, 70)
         val midRes = engine.analyze(midFrame, timestampMs = 1000L)
         assertEquals(ObstacleKind.BIRD_MID, midRes.nearestObstacle?.kind)
 
         val (highFrame, highGround) = baseScene(bg = 247, fg = 70)
-        // High bird floating ~58 px above ground (32% of 180px height)
         highFrame.fillRect(280, highGround - 76, 308, highGround - 58, 70)
         val highRes = engine.analyze(highFrame, timestampMs = 1000L)
         assertEquals(ObstacleKind.BIRD_HIGH, highRes.nearestObstacle?.kind)
     }
 
     @Test
-    fun returnsNullGroundOnBlankScreen() {
+    fun returnsNullGroundAndZeroConfidenceOnBlankScreen() {
         val blank = FrameBuffer(480, 180)
         blank.fill(247)
         val result = engine.analyze(blank, timestampMs = 1000L)
         assertNull(result.groundY)
         assertNull(result.nearestObstacle)
+        assertEquals(0f, result.confidence, 0.001f)
         assertEquals(PlannedAction.NONE, result.plannedAction)
     }
 }
@@ -122,7 +132,7 @@ class DinoVisionEngineTest {
     path: 'app/src/test/java/com/dragodino/ai/decision/JumpTimingControllerTest.kt',
     language: 'kotlin',
     category: 'Tests',
-    summary: 'JVM unit tests validating jump/duck thresholds, cooldown preservation across parameter updates, high birds, game-over suppression, and NaN speed safety.',
+    summary: 'JVM unit tests validating jump/duck thresholds, confidence gating, consecutive obstacle boosts, cooldown preservation, game-over suppression, and NaN speed safety.',
     content: `package com.dragodino.ai.decision
 
 import com.dragodino.ai.vision.Box
@@ -132,6 +142,7 @@ import com.dragodino.ai.vision.ObstacleKind
 import com.dragodino.ai.vision.PlannedAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class JumpTimingControllerTest {
@@ -155,7 +166,6 @@ class JumpTimingControllerTest {
                 minJumpCooldownMs = 220L
             )
         )
-        // Threshold = 275 ms. At 400 px/s, 96 px => 240 ms (<= 275 ms)
         val decision = controller.decide(
             nearestObstacle = obstacle(ObstacleKind.SMALL_CACTUS, distancePx = 96),
             estimatedSpeedPxPerSec = 400f,
@@ -168,9 +178,54 @@ class JumpTimingControllerTest {
     }
 
     @Test
+    fun suppressesJumpWhenConfidenceIsTooLow() {
+        val controller = JumpTimingController(TimingParameters(minConfidence = 0.60f))
+        val decision = controller.decide(
+            nearestObstacle = obstacle(ObstacleKind.SMALL_CACTUS, distancePx = 50),
+            estimatedSpeedPxPerSec = 400f,
+            dinoPosture = DinoPosture.STANDING,
+            isGameOverScreen = false,
+            nowMs = 1000L,
+            confidence = 0.35f
+        )
+        assertEquals(PlannedAction.RUN, decision.action)
+    }
+
+    @Test
+    fun appliesConsecutiveBoostForBackToBackObstacles() {
+        val controller = JumpTimingController(
+            TimingParameters(
+                safetyMarginMs = 55f,
+                estimatedGestureLatencyMs = 45f,
+                jumpLeadBaseMs = 175f,
+                consecutiveBoostMs = 30f
+            )
+        )
+        // 116 px / 400 px/s = 290 ms (> 275 ms normal threshold, <= 305 ms consecutive threshold)
+        val single = controller.decide(
+            nearestObstacle = obstacle(ObstacleKind.SMALL_CACTUS, distancePx = 116),
+            estimatedSpeedPxPerSec = 400f,
+            dinoPosture = DinoPosture.STANDING,
+            isGameOverScreen = false,
+            nowMs = 1000L,
+            hasConsecutiveObstacle = false
+        )
+        val consecutive = controller.decide(
+            nearestObstacle = obstacle(ObstacleKind.SMALL_CACTUS, distancePx = 116),
+            estimatedSpeedPxPerSec = 400f,
+            dinoPosture = DinoPosture.STANDING,
+            isGameOverScreen = false,
+            nowMs = 1000L,
+            hasConsecutiveObstacle = true
+        )
+        assertEquals(PlannedAction.RUN, single.action)
+        assertEquals(PlannedAction.JUMP, consecutive.action)
+        assertTrue(consecutive.wasConsecutive)
+    }
+
+    @Test
     fun staysRunningWhenObstacleIsStillFarAway() {
         val controller = JumpTimingController()
-        // At 300 px/s, 220 px => 733 ms
         val decision = controller.decide(
             nearestObstacle = obstacle(ObstacleKind.SMALL_CACTUS, distancePx = 220),
             estimatedSpeedPxPerSec = 300f,
@@ -214,7 +269,6 @@ class JumpTimingControllerTest {
             isGameOverScreen = false,
             nowMs = 1000L
         )
-        // Updating parameters in place must NOT reset lastActionTimestampMs
         controller.updateParameters(TimingParameters(safetyMarginMs = 65f, minJumpCooldownMs = 250L))
         val second = controller.decide(
             nearestObstacle = obstacle(ObstacleKind.SMALL_CACTUS, distancePx = 50),
@@ -256,6 +310,200 @@ class JumpTimingControllerTest {
             nowMs = 1000L
         )
         assertEquals(PlannedAction.RUN, nanSpeed.action)
+    }
+}
+`,
+  },
+  {
+    path: 'app/src/test/java/com/dragodino/ai/decision/BotModeAndAdaptiveTunerTest.kt',
+    language: 'kotlin',
+    category: 'Tests',
+    summary: 'JVM unit tests confirming bot modes carry distinct real parameters and AdaptiveTimingTuner stays strictly bounded and explainable.',
+    content: `package com.dragodino.ai.decision
+
+import com.dragodino.ai.core.BotMode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BotModeAndAdaptiveTunerTest {
+
+    @Test
+    fun presetModesDefineProgressivelyFasterProfiles() {
+        assertTrue(BotMode.BEGINNER.profile.safetyMarginMs > BotMode.NORMAL.profile.safetyMarginMs)
+        assertTrue(BotMode.NORMAL.profile.safetyMarginMs > BotMode.ADVANCED.profile.safetyMarginMs)
+        assertTrue(BotMode.ADVANCED.profile.safetyMarginMs > BotMode.EXPERT.profile.safetyMarginMs)
+        assertTrue(BotMode.EXPERT.profile.targetFps > BotMode.BEGINNER.profile.targetFps)
+        assertTrue(BotMode.BEGINNER.profile.minJumpCooldownMs > BotMode.EXPERT.profile.minJumpCooldownMs)
+    }
+
+    @Test
+    fun adaptiveTunerNudgesUpOnCloseCallCrashAndClampsToMax() {
+        val step1 = AdaptiveTimingTuner.adjustAfterGameOver(
+            currentSafetyOffsetMs = 0f,
+            currentLeadOffsetMs = 0f,
+            lastSpeedPxPerSec = 350f,
+            hadCloseCallRecently = true,
+            lastActionWasJump = true
+        )
+        assertEquals(7f, step1.safetyOffsetMs, 0.01f)
+        assertEquals(5f, step1.leadOffsetMs, 0.01f)
+        assertTrue(step1.reason.contains("close call"))
+
+        val clamped = AdaptiveTimingTuner.adjustAfterGameOver(
+            currentSafetyOffsetMs = 43f,
+            currentLeadOffsetMs = 39f,
+            lastSpeedPxPerSec = 600f,
+            hadCloseCallRecently = true,
+            lastActionWasJump = true
+        )
+        assertEquals(AdaptiveTimingTuner.MAX_SAFETY_OFFSET_MS, clamped.safetyOffsetMs, 0.01f)
+        assertEquals(AdaptiveTimingTuner.MAX_LEAD_OFFSET_MS, clamped.leadOffsetMs, 0.01f)
+    }
+
+    @Test
+    fun adaptiveTunerTrimsGentlyAfterCleanRunOnly() {
+        val shortRun = AdaptiveTimingTuner.adjustAfterLongCleanRun(10f, 6f, runJumps = 5L)
+        assertEquals(10f, shortRun.safetyOffsetMs, 0.01f)
+
+        val longRun = AdaptiveTimingTuner.adjustAfterLongCleanRun(10f, 6f, runJumps = 20L)
+        assertEquals(8f, longRun.safetyOffsetMs, 0.01f)
+        assertEquals(5f, longRun.leadOffsetMs, 0.01f)
+    }
+}
+`,
+  },
+  {
+    path: 'app/src/test/java/com/dragodino/ai/core/PermissionStateEvaluatorTest.kt',
+    language: 'kotlin',
+    category: 'Tests',
+    summary: 'JVM unit tests validating permission blocking and recommended warning rules.',
+    content: `package com.dragodino.ai.core
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PermissionStateEvaluatorTest {
+
+    @Test
+    fun blocksStartWhenAccessibilityIsDisabled() {
+        val res = PermissionStateEvaluator.evaluate(
+            accessibilityEnabled = false,
+            notificationsGranted = true,
+            chromeInForeground = true
+        )
+        assertFalse(res.canStartCapture)
+        assertNotNull(res.blockingReason)
+    }
+
+    @Test
+    fun allowsStartWithWarningsWhenAccessibilityEnabledButChromeOrNotifMissing() {
+        val res = PermissionStateEvaluator.evaluate(
+            accessibilityEnabled = true,
+            notificationsGranted = false,
+            chromeInForeground = false
+        )
+        assertTrue(res.canStartCapture)
+        assertNull(res.blockingReason)
+        assertEqualsCount(2, res.recommendedWarnings.size)
+    }
+
+    @Test
+    fun reportsCleanReadyStateWhenAllConditionsSatisfied() {
+        val res = PermissionStateEvaluator.evaluate(
+            accessibilityEnabled = true,
+            notificationsGranted = true,
+            chromeInForeground = true
+        )
+        assertTrue(res.canStartCapture)
+        assertNull(res.blockingReason)
+        assertTrue(res.recommendedWarnings.isEmpty())
+    }
+
+    private fun assertEqualsCount(expected: Int, actual: Int) {
+        assertTrue("Expected $expected warnings, got $actual", expected == actual)
+    }
+}
+`,
+  },
+  {
+    path: 'app/src/test/java/com/dragodino/ai/core/RuntimeCoordinatorLifecycleTest.kt',
+    language: 'kotlin',
+    category: 'Tests',
+    summary: 'JVM unit tests covering bot mode switching, Emergency Stop, Manual Override, stats reset, and score clearing lifecycle.',
+    content: `package com.dragodino.ai.core
+
+import com.dragodino.ai.vision.PlannedAction
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class RuntimeCoordinatorLifecycleTest {
+
+    @Before
+    fun setUp() {
+        RuntimeCoordinator.resetAllStats()
+        RuntimeCoordinator.selectBotMode(BotMode.NORMAL)
+        RuntimeCoordinator.setManualOverride(false)
+        RuntimeCoordinator.clearError()
+        RuntimeCoordinator.resetOnStop(emergency = false)
+    }
+
+    @Test
+    fun selectingBotModeUpdatesUnderlyingParameters() {
+        RuntimeCoordinator.selectBotMode(BotMode.EXPERT)
+        val expert = RuntimeCoordinator.state.value.settings
+        assertEquals(BotMode.EXPERT, expert.botMode)
+        assertEquals(30, expert.targetFps)
+        assertEquals(24f, expert.safetyMarginMs, 0.01f)
+
+        RuntimeCoordinator.selectBotMode(BotMode.BEGINNER)
+        val beginner = RuntimeCoordinator.state.value.settings
+        assertEquals(BotMode.BEGINNER, beginner.botMode)
+        assertEquals(18, beginner.targetFps)
+        assertEquals(82f, beginner.safetyMarginMs, 0.01f)
+    }
+
+    @Test
+    fun emergencyStopTransitionsPhaseAndBlocksUntilCleared() {
+        RuntimeCoordinator.setPhase(EnginePhase.RUNNING)
+        RuntimeCoordinator.resetOnStop(emergency = true)
+
+        val halted = RuntimeCoordinator.state.value
+        assertEquals(EnginePhase.EMERGENCY_STOPPED, halted.phase)
+        assertTrue(halted.emergencyStopped)
+        assertNull(halted.lastScore)
+
+        RuntimeCoordinator.clearError()
+        val recovered = RuntimeCoordinator.state.value
+        assertEquals(EnginePhase.IDLE, recovered.phase)
+        assertFalse(recovered.emergencyStopped)
+    }
+
+    @Test
+    fun manualOverrideAndStatsResetWorkCleanly() {
+        RuntimeCoordinator.setManualOverride(true)
+        assertTrue(RuntimeCoordinator.state.value.settings.manualOverrideActive)
+
+        RuntimeCoordinator.recordAction(PlannedAction.JUMP, wasCloseCall = true, wasConsecutive = true)
+        RuntimeCoordinator.applyAdaptiveTuning(12f, 8f, "Test nudge")
+        val statsBefore = RuntimeCoordinator.state.value.stats
+        assertEquals(1L, statsBefore.totalJumps)
+        assertEquals(1L, statsBefore.closeCallActions)
+        assertEquals(1L, statsBefore.consecutiveObstacleJumps)
+
+        RuntimeCoordinator.resetLearnedOffsets()
+        assertEquals(0f, RuntimeCoordinator.state.value.stats.adaptiveSafetyOffsetMs, 0.01f)
+        assertEquals(1L, RuntimeCoordinator.state.value.stats.totalJumps)
+
+        RuntimeCoordinator.resetAllStats()
+        assertEquals(0L, RuntimeCoordinator.state.value.stats.totalJumps)
     }
 }
 `,
@@ -309,13 +557,11 @@ class ScoreDigitRecognizerTest {
     fun readsRightmostScoreGroupWhenHighScoreIsPresent() {
         val frame = FrameBuffer(480, 180)
         frame.fill(247)
-        // High score group (ignored) on left of score ROI
         var x = 340
         for (d in listOf(0, 9, 5)) {
             drawDigit(frame, d, x, 10, scale = 2, fg = 80)
             x += 12
         }
-        // Wide gap separating high score from active score
         x += 22
         for (d in listOf(0, 0, 8, 9)) {
             drawDigit(frame, d, x, 10, scale = 2, fg = 80)
@@ -364,7 +610,6 @@ class SpeedEstimatorTest {
         var t = 1000L
         var x = 400
         var last = 250f
-        // Moving left at 500 px/s => 25 px per 50 ms frame
         repeat(10) {
             last = estimator.update(obsAt(x), t)
             x -= 25
@@ -377,7 +622,6 @@ class SpeedEstimatorTest {
     fun ignoresNegativeJumpWhenNewObstacleSpawns() {
         val estimator = SpeedEstimator(defaultSpeedPxPerSec = 300f)
         estimator.update(obsAt(110), 1000L)
-        // Old obstacle cleared; next obstacle jumps right to x = 410
         val afterSpawn = estimator.update(obsAt(410), 1050L)
         assertEquals(300f, afterSpawn, 0.01f)
     }
@@ -419,32 +663,32 @@ class ChromePresenceMonitorTest {
     path: 'README.md',
     language: 'markdown',
     category: 'Documentation',
-    summary: 'Complete setup instructions, audit fixes summary, Gradle/CI workflow guide, and honest Android limitations.',
+    summary: 'Complete setup instructions, advanced bot modes, rule-based tuning notes, audit fixes, Gradle/CI workflow guide, and honest Android 14-16 limitations.',
     content: `# DRAGO DINO AI
 
 Native Android automatic player controller for Google Chrome's original Dinosaur game (\`chrome://dino\`), built with Kotlin, Jetpack Compose, Android \`MediaProjection\`, a zero-allocation local computer-vision engine, and a Chrome-scoped \`AccessibilityService\`.
 
-No cloud APIs, no paid services, no \`INTERNET\` permission, and no game clone included.
+No cloud APIs, no paid services, no ads, no \`INTERNET\` permission, and no game clone included.
 
 ## Honest Verification Notice
 
-This project has been audited statically across every source file, manifest, Gradle config, and test suite. However, because this web workspace does **not** include the Android SDK, JDK, or Gradle daemon, \`./gradlew assembleDebug\` and physical-device tests have **not** been executed here. Run the included GitHub Actions workflow or open the project in Android Studio with JDK 17 to build the APK and run unit tests.
+All source files, XML configs, Gradle version catalogs, and unit tests were audited statically and core CV/timing/score math was simulated in Node. However, this web workspace does **not** include JDK 17, Gradle, or the Android SDK, so \`./gradlew testDebugUnitTest\`, \`./gradlew assembleDebug\`, and physical-device tests have **not** been executed here. Run the included GitHub Actions workflow or open this project in Android Studio with JDK 17 to build the APK and verify tests.
 
-## Key Engineering Audit Fixes
+## Advanced Bot Features
 
-1. **Accessibility Auto-Pause Fixed**: Removed \`android:packageNames\` from \`accessibility_service_config.xml\` so Android delivers \`TYPE_WINDOW_STATE_CHANGED\` events when the user switches *away* from Chrome. Gesture dispatch remains strictly gated in code by \`ChromePresenceMonitor.isChromePackage()\`, and \`canRetrieveWindowContent\` remains \`false\`.
-2. **Jump Cooldown Bug Fixed**: \`ScreenCaptureService\` previously instantiated a new \`JumpTimingController\` on every frame, resetting \`lastActionTimestampMs\`. It now calls \`updateParameters()\` in place to preserve cooldown state.
-3. **Thread Safety Hardened**: Moved \`speedEstimator.reset()\`, \`timingController.reset()\`, and \`recreateVirtualDisplay()\` onto \`workerHandler\` to eliminate main-thread/worker-thread races.
-4. **Android 14+ Dialog Serialization**: \`MainActivity\` now serializes \`POST_NOTIFICATIONS\` and \`MediaProjection\` consent prompts so OEM skins never drop either dialog.
-5. **Display Coordinate Alignment**: \`GestureDispatcher\` now uses \`WindowManager.currentWindowMetrics.bounds\` on API 30+ (matching \`ScreenCaptureService\`), and \`VirtualDisplay\` scales density proportionally for half-resolution capture.
-6. **Vision & Score OCR Fixes**: \`DinoVisionEngine\` rejects thick solid bars (toolbars), filters stray dino-zone noise via column mass, and narrows the post-dino scan gap to 2 px. \`ScoreDigitRecognizer\` now parses the rightmost digit group so Chrome's \`HI\` high-score prefix no longer breaks OCR.
-7. **GitHub Actions CI & Wrapper Note**: Added \`.github/workflows/android-build.yml\` (Temurin JDK 17 + Gradle 8.10.2) and \`.gitignore\`. Since binary \`gradle-wrapper.jar\` is not committed here, run \`gradle wrapper --gradle-version 8.10.2\` locally once (or open in Android Studio) if you want \`./gradlew\` scripts generated.
+- **6 Real Operating Modes**: Beginner, Normal, Advanced, Expert, Adaptive AI, and Custom — each changes live reaction margins, jump/duck lead, cooldown, target FPS, contrast delta sensitivity, and minimum detection confidence.
+- **Bounded Rule-Based Adaptive Tuning**: In Adaptive AI mode, \`AdaptiveTimingTuner\` adjusts \`safetyMarginOffsetMs\` (\`-25..+45 ms\`) and \`leadOffsetMs\` (\`-20..+40 ms\`) using transparent arithmetic rules derived from local crash/clean-run outcomes. This is **not** machine learning or a neural network. Both learned offsets and full stats can be reset anytime.
+- **Real Detection Confidence**: Computed honestly from ground-line coverage, dinosaur lock presence, and foreground/background contrast delta. Frames below the user's confidence threshold never trigger automatic jumps.
+- **Consecutive Obstacle Handling**: Measures spacing between the nearest and second obstacle and adds a tunable jump-lead boost when back-to-back obstacles appear closely.
+- **Controls**: Start, Pause, Resume, Stop, **Emergency Stop** (halts service & blocks Accessibility gestures), **Manual Override** toggle, and a Manual Test Tap fallback.
+- **4-Tab Compose UI**: Dashboard, Modes, Stats, and Setup (Permissions, Calibration, Sensitivity, Confidence, Privacy, About).
 
 ## Requirements
 
 - Android Studio Ladybug (2024.2+) or newer
 - JDK 17
-- Android SDK 35 (\`compileSdk = 35\`, \`targetSdk = 35\`, \`minSdk = 26\`)
+- Android SDK 35 (\`compileSdk = 35\`, \`targetSdk = 35\`, \`minSdk = 26\`) — compatible at runtime with Android 14, 15, and 16 devices.
+  *(Note: targeting API 36 requires upgrading to a newer AGP 8.9+/8.10+ toolchain; API 35 is retained for verified stability with AGP 8.7.3.)*
 - Physical Android device running Google Chrome (\`chrome://dino\`)
 
 ## Build & Test Commands
@@ -453,7 +697,7 @@ This project has been audited statically across every source file, manifest, Gra
 # Optional: generate gradlew + gradle-wrapper.jar once locally
 gradle wrapper --gradle-version 8.10.2
 
-# Run pure Kotlin JVM unit tests
+# Run 8 pure-Kotlin JVM unit test suites
 ./gradlew testDebugUnitTest
 
 # Build debug APK
@@ -463,27 +707,12 @@ gradle wrapper --gradle-version 8.10.2
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 \`\`\`
 
-## GitHub Actions CI
+## Honest Android 14–16 & Chrome Limitations
 
-Push this folder to a GitHub repository. The included \`.github/workflows/android-build.yml\` automatically sets up JDK 17 and Gradle 8.10.2, executes \`testDebugUnitTest\` and \`assembleDebug\`, and uploads \`DragoDinoAI-debug-apk\` as a workflow artifact.
-
-## Physical Device Setup
-
-1. Install the debug APK on your phone.
-2. Open **DRAGO DINO AI**.
-3. Tap **Open Settings** next to *Accessibility Service* and enable **DRAGO DINO AI Gesture Controller**.
-4. Grant Notification permission so Pause / Resume / Stop buttons stay accessible in the shade.
-5. Tap **Send Test Tap** inside *Manual Control Fallback* to verify \`dispatchGesture\` works on your device.
-6. Press **Start** and explicitly approve Android's screen-capture consent prompt (you can pick **Entire screen** or **Chrome** on Android 14+).
-7. Tap **Open Google Chrome**, navigate to \`chrome://dino\`, and tap once on the dinosaur to begin.
-
-## Honest Android & Chrome Limitations
-
-1. **Android 14+ Single-Use MediaProjection Consent**: Each capture session requires fresh user approval via \`createScreenCaptureIntent()\`.
-2. **Ducking on Vanilla Chrome Android**: Mobile \`chrome://dino\` natively binds screen taps to **Jump** only. Default mode warns honestly on mid-height birds; an experimental short hold-swipe option is provided in **Tune**.
-3. **Gesture Dispatch Latency**: \`dispatchGesture()\` adds roughly 35–100 ms of OS latency depending on device load. Adjust *Estimated Gesture Latency* and *Safety Margin* in **Tune**.
-4. **No Window Content Reading**: \`canRetrieveWindowContent\` is \`false\`; only the foreground app package name is checked to auto-pause when leaving Chrome.
-5. **Battery Saver Mode**: Processing caps at 14 FPS when Android Battery Saver is active.
+1. **Single-Use MediaProjection Consent**: Each session requires fresh user approval via \`createScreenCaptureIntent()\`.
+2. **Android 15/16 Foreground Service Timeout**: \`ScreenCaptureService\` overrides \`onTimeout(startId, fgsType)\` to shut down cleanly if Android enforces an FGS timeout.
+3. **Ducking on Vanilla Chrome Android**: Mobile \`chrome://dino\` natively binds screen taps to **Jump** only. Default mode warns honestly on mid-height birds; an experimental hold-swipe option is provided in Setup/Tune.
+4. **No Window Content Reading**: \`canRetrieveWindowContent\` is \`false\`; only the foreground app package name is inspected to auto-pause when leaving Chrome.
 `,
   },
 ];

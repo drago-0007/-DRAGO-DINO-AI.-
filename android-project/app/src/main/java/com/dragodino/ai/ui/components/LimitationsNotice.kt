@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -23,11 +24,19 @@ fun LimitationsNotice() {
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text("Known Android & Chrome Limits", style = MaterialTheme.typography.titleMedium)
-            Bullet("MediaProjection consent tokens are single-use on Android 14+. Each new session requires fresh user approval.")
+            Text("About & Privacy", style = MaterialTheme.typography.titleMedium)
+            Bullet("DRAGO DINO AI controls the original Google Chrome chrome://dino game. No clone is bundled.")
+            Bullet("Strictly local on-device processing. Zero INTERNET permission, zero ads, zero cloud APIs.")
+            Bullet("Accessibility window text reading is disabled (canRetrieveWindowContent=false).")
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            Text("Known Android 14–16 & Chrome Limits", style = MaterialTheme.typography.titleMedium)
+            Bullet("MediaProjection consent tokens are single-use on Android 14+. Each session requires fresh user approval.")
+            Bullet("Android 15/16 may invoke foreground-service timeouts; the service shuts down cleanly and asks you to restart.")
             Bullet("Vanilla Chrome Android chrome://dino does not map a native touch gesture to duck; only jump taps are guaranteed.")
-            Bullet("AccessibilityService dispatchGesture() has ~35–100 ms system dispatch latency that increases at high game speeds.")
-            Bullet("Real-device verification is required: ROI bounds and tap anchors vary across display sizes, notches, and Chrome toolbars.")
+            Bullet("AccessibilityService dispatchGesture() adds ~35–100 ms system dispatch latency depending on device load.")
+            Bullet("Real-device calibration is required for ROI bounds, sensitivity, and tap anchors across screen sizes.")
         }
     }
 }

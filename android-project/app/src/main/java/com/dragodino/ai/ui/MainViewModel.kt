@@ -9,6 +9,7 @@ import android.view.accessibility.AccessibilityManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import com.dragodino.ai.control.DinoAccessibilityService
+import com.dragodino.ai.core.BotMode
 import com.dragodino.ai.core.ControllerSettings
 import com.dragodino.ai.core.ControllerUiSnapshot
 import com.dragodino.ai.core.RuntimeCoordinator
@@ -57,8 +58,24 @@ class MainViewModel : ViewModel() {
         }
     }
 
+    fun selectBotMode(mode: BotMode) {
+        RuntimeCoordinator.selectBotMode(mode)
+    }
+
     fun updateSettings(transform: (ControllerSettings) -> ControllerSettings) {
         RuntimeCoordinator.updateSettings(transform)
+    }
+
+    fun setManualOverride(enabled: Boolean) {
+        RuntimeCoordinator.setManualOverride(enabled)
+    }
+
+    fun resetLearnedOffsets() {
+        RuntimeCoordinator.resetLearnedOffsets()
+    }
+
+    fun resetAllStats() {
+        RuntimeCoordinator.resetAllStats()
     }
 
     fun dismissError() {

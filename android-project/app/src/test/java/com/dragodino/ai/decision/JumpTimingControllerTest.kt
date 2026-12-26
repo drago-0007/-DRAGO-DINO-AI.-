@@ -7,6 +7,7 @@ import com.dragodino.ai.vision.ObstacleKind
 import com.dragodino.ai.vision.PlannedAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class JumpTimingControllerTest {
@@ -30,7 +31,6 @@ class JumpTimingControllerTest {
                 minJumpCooldownMs = 220L
             )
         )
-        // Threshold = 275 ms. At 400 px/s, 96 px => 240 ms (<= 275 ms)
         val decision = controller.decide(
             nearestObstacle = obstacle(ObstacleKind.SMALL_CACTUS, distancePx = 96),
             estimatedSpeedPxPerSec = 400f,
@@ -43,9 +43,54 @@ class JumpTimingControllerTest {
     }
 
     @Test
+    fun suppressesJumpWhenConfidenceIsTooLow() {
+        val controller = JumpTimingController(TimingParameters(minConfidence = 0.60f))
+        val decision = controller.decide(
+            nearestObstacle = obstacle(ObstacleKind.SMALL_CACTUS, distancePx = 50),
+            estimatedSpeedPxPerSec = 400f,
+            dinoPosture = DinoPosture.STANDING,
+            isGameOverScreen = false,
+            nowMs = 1000L,
+            confidence = 0.35f
+        )
+        assertEquals(PlannedAction.RUN, decision.action)
+    }
+
+    @Test
+    fun appliesConsecutiveBoostForBackToBackObstacles() {
+        val controller = JumpTimingController(
+            TimingParameters(
+                safetyMarginMs = 55f,
+                estimatedGestureLatencyMs = 45f,
+                jumpLeadBaseMs = 175f,
+                consecutiveBoostMs = 30f
+            )
+        )
+        // 116 px / 400 px/s = 290 ms (> 275 ms normal threshold, <= 305 ms consecutive threshold)
+        val single = controller.decide(
+            nearestObstacle = obstacle(ObstacleKind.SMALL_CACTUS, distancePx = 116),
+            estimatedSpeedPxPerSec = 400f,
+            dinoPosture = DinoPosture.STANDING,
+            isGameOverScreen = false,
+            nowMs = 1000L,
+            hasConsecutiveObstacle = false
+        )
+        val consecutive = controller.decide(
+            nearestObstacle = obstacle(ObstacleKind.SMALL_CACTUS, distancePx = 116),
+            estimatedSpeedPxPerSec = 400f,
+            dinoPosture = DinoPosture.STANDING,
+            isGameOverScreen = false,
+            nowMs = 1000L,
+            hasConsecutiveObstacle = true
+        )
+        assertEquals(PlannedAction.RUN, single.action)
+        assertEquals(PlannedAction.JUMP, consecutive.action)
+        assertTrue(consecutive.wasConsecutive)
+    }
+
+    @Test
     fun staysRunningWhenObstacleIsStillFarAway() {
         val controller = JumpTimingController()
-        // At 300 px/s, 220 px => 733 ms
         val decision = controller.decide(
             nearestObstacle = obstacle(ObstacleKind.SMALL_CACTUS, distancePx = 220),
             estimatedSpeedPxPerSec = 300f,
@@ -89,7 +134,6 @@ class JumpTimingControllerTest {
             isGameOverScreen = false,
             nowMs = 1000L
         )
-        // Updating parameters in place must NOT reset lastActionTimestampMs
         controller.updateParameters(TimingParameters(safetyMarginMs = 65f, minJumpCooldownMs = 250L))
         val second = controller.decide(
             nearestObstacle = obstacle(ObstacleKind.SMALL_CACTUS, distancePx = 50),

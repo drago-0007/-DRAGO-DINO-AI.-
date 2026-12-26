@@ -5,7 +5,7 @@ export const VISION_AND_DECISION_FILES: ProjectFile[] = [
     path: 'app/src/main/java/com/dragodino/ai/vision/VisionModels.kt',
     language: 'kotlin',
     category: 'Vision Engine',
-    summary: 'Pure Kotlin data models for grayscale frames, bounding boxes, obstacle classes, and planned actions.',
+    summary: 'Pure Kotlin data models for grayscale frames, bounding boxes, obstacle classes, confidence signals, consecutive gaps, and planned actions.',
     content: `package com.dragodino.ai.vision
 
 data class Box(
@@ -72,7 +72,12 @@ data class DetectionSnapshot(
     val plannedAction: PlannedAction,
     val isGameOverScreen: Boolean,
     val statusNote: String,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val confidence: Float = 0f,
+    val groundCoverageRatio: Float = 0f,
+    val contrastDelta: Int = 0,
+    val hasConsecutiveObstacle: Boolean = false,
+    val consecutiveGapPx: Int? = null
 )
 `,
   },
@@ -207,7 +212,7 @@ object LumaPreprocessor {
     path: 'app/src/main/java/com/dragodino/ai/vision/DinoVisionEngine.kt',
     language: 'kotlin',
     category: 'Vision Engine',
-    summary: 'Lightweight local CV engine detecting Day/Night polarity, ground baseline, dinosaur box, cacti, birds, and game-over icon.',
+    summary: 'Zero-allocation local CV engine with tunable sensitivity, Day/Night polarity, ground lock, tight dino silhouette lock, consecutive obstacle tracking, and honest detection confidence.',
     content: `package com.dragodino.ai.vision
 
 import kotlin.math.abs
@@ -219,11 +224,15 @@ import kotlin.math.abs
  * Does NOT rely on cloud APIs, neural networks, or heavyweight native OpenCV binaries.
  */
 class DinoVisionEngine(
-    private val foregroundDeltaThreshold: Int = 52
+    private var foregroundDeltaThreshold: Int = 52
 ) {
     private var rowCounts = IntArray(256)
     private var colCounts = IntArray(512)
     private val sortedSamples = IntArray(256)
+
+    fun setForegroundDeltaThreshold(threshold: Int) {
+        foregroundDeltaThreshold = threshold.coerceIn(28, 90)
+    }
 
     fun analyze(
         frame: FrameBuffer,
@@ -248,7 +257,8 @@ class DinoVisionEngine(
                 plannedAction = PlannedAction.NONE,
                 isGameOverScreen = false,
                 statusNote = "Frame too small for reliable detection.",
-                timestampMs = timestampMs
+                timestampMs = timestampMs,
+                confidence = 0f
             )
         }
 
@@ -256,7 +266,8 @@ class DinoVisionEngine(
 
         val bgLuma = estimateBackgroundLuma(frame)
         val polarity = if (bgLuma >= 128) Polarity.DAY else Polarity.NIGHT
-        val groundY = detectGroundY(frame, bgLuma)
+        val groundResult = detectGround(frame, bgLuma)
+        val groundY = groundResult.groundY
 
         if (groundY == null) {
             return DetectionSnapshot(
@@ -274,7 +285,10 @@ class DinoVisionEngine(
                 plannedAction = PlannedAction.NONE,
                 isGameOverScreen = false,
                 statusNote = "Ground horizon line not found. Ensure chrome://dino is visible and adjust ROI bounds.",
-                timestampMs = timestampMs
+                timestampMs = timestampMs,
+                confidence = 0f,
+                groundCoverageRatio = groundResult.coverageRatio,
+                contrastDelta = 0
             )
         }
 
@@ -283,7 +297,7 @@ class DinoVisionEngine(
         val dinoBox = detectDinosaur(frame, bgLuma, groundY, dinoSearchLeft, dinoSearchRight)
         val dinoPosture = classifyPosture(dinoBox, groundY, h)
 
-        // Use a small 2px buffer past the dino box so close obstacles are never missed
+        // Small 2px buffer past dino nose keeps close obstacles clearly separated.
         val scanStartX = (dinoBox?.right ?: (w * 0.22f).toInt()) + 2
         val scanEndX = (w * 0.96f).toInt()
         val dinoRefX = dinoBox?.right ?: (w * 0.20f).toInt()
@@ -295,14 +309,31 @@ class DinoVisionEngine(
             dinoRefX = dinoRefX,
             scanStartX = scanStartX.coerceAtLeast(0),
             scanEndX = scanEndX.coerceAtMost(w - 1)
+        ).sortedBy { it.distanceFromDinoPx }
+
+        val nearest = obstacles.firstOrNull()
+        val second = obstacles.getOrNull(1)
+        val consecutiveGapPx = if (nearest != null && second != null) {
+            (second.bounds.left - nearest.bounds.right).coerceAtLeast(0)
+        } else {
+            null
+        }
+        val consecutiveThresholdPx = (w * 0.24f).toInt().coerceAtLeast(48)
+        val hasConsecutive = consecutiveGapPx != null && consecutiveGapPx <= consecutiveThresholdPx
+
+        val measuredContrast = estimateContrastDelta(frame, bgLuma, groundY, dinoBox)
+        val confidence = computeConfidence(
+            groundCoverage = groundResult.coverageRatio,
+            dinoLocked = dinoBox != null,
+            contrastDelta = measuredContrast
         )
 
         val isGameOver = detectRestartIcon(frame, bgLuma, groundY)
-        val nearest = obstacles.minByOrNull { it.distanceFromDinoPx }
 
         val note = when {
             isGameOver -> "Game-over / restart icon detected."
             dinoBox == null -> "Ground found, dinosaur silhouette not locked."
+            nearest != null && hasConsecutive -> "Locked onto \${nearest.kind.label} at \${nearest.distanceFromDinoPx} px (consecutive obstacle \${consecutiveGapPx} px behind)."
             nearest != null -> "Locked onto \${nearest.kind.label} at \${nearest.distanceFromDinoPx} px."
             else -> "Path clear ahead."
         }
@@ -322,13 +353,58 @@ class DinoVisionEngine(
             plannedAction = if (isGameOver) PlannedAction.RESTART_READY else PlannedAction.RUN,
             isGameOverScreen = isGameOver,
             statusNote = note,
-            timestampMs = timestampMs
+            timestampMs = timestampMs,
+            confidence = confidence,
+            groundCoverageRatio = groundResult.coverageRatio,
+            contrastDelta = measuredContrast,
+            hasConsecutiveObstacle = hasConsecutive,
+            consecutiveGapPx = consecutiveGapPx
         )
     }
 
     private fun ensureScratchBuffers(w: Int, h: Int) {
         if (rowCounts.size < h) rowCounts = IntArray(h)
         if (colCounts.size < w) colCounts = IntArray(w)
+    }
+
+    private data class GroundDetection(
+        val groundY: Int?,
+        val coverageRatio: Float
+    )
+
+    private fun computeConfidence(
+        groundCoverage: Float,
+        dinoLocked: Boolean,
+        contrastDelta: Int
+    ): Float {
+        // Weighted honestly from observable frame quality metrics (never fabricated).
+        val groundScore = ((groundCoverage - 0.30f) / 0.55f).coerceIn(0f, 1f) * 0.35f
+        val dinoScore = if (dinoLocked) 0.35f else 0.08f
+        val contrastScore = ((contrastDelta - 30f) / 140f).coerceIn(0f, 1f) * 0.30f
+        return (groundScore + dinoScore + contrastScore).coerceIn(0f, 1f)
+    }
+
+    private fun estimateContrastDelta(
+        frame: FrameBuffer,
+        bgLuma: Int,
+        groundY: Int,
+        dinoBox: Box?
+    ): Int {
+        val sampleBox = dinoBox ?: return abs(frame.pixel(frame.width / 2, groundY) - bgLuma)
+        var maxDelta = 0
+        val stepY = (sampleBox.height / 6).coerceAtLeast(1)
+        val stepX = (sampleBox.width / 6).coerceAtLeast(1)
+        var y = sampleBox.top
+        while (y < sampleBox.bottom) {
+            var x = sampleBox.left
+            while (x < sampleBox.right) {
+                val delta = abs(frame.pixel(x, y) - bgLuma)
+                if (delta > maxDelta) maxDelta = delta
+                x += stepX
+            }
+            y += stepY
+        }
+        return maxDelta
     }
 
     /**
@@ -364,10 +440,10 @@ class DinoVisionEngine(
     }
 
     /**
-     * Locates the horizontal ground baseline by finding the row in the lower 55% of the ROI
-     * with the highest horizontal foreground density (at least 45% coverage).
+     * Locates the horizontal ground baseline by finding the row in the lower 58% of the ROI
+     * with the highest horizontal foreground density while rejecting thick solid bars (toolbars).
      */
-    internal fun detectGroundY(frame: FrameBuffer, bgLuma: Int): Int? {
+    private fun detectGround(frame: FrameBuffer, bgLuma: Int): GroundDetection {
         val w = frame.width
         val h = frame.height
         val startY = (h * 0.42f).toInt().coerceAtLeast(1)
@@ -396,13 +472,11 @@ class DinoVisionEngine(
 
         val minimumCoverage = (spanWidth * 0.42f).toInt()
         val solidBarThreshold = (spanWidth * 0.92f).toInt()
-        // Reject thick solid bars (e.g., Chrome toolbar edges) by preferring thin horizon lines
         for (y in startY..endY) {
             if (rowCounts[y] >= minimumCoverage && y == bestY) {
                 val above = if (y - 3 >= startY) rowCounts[y - 3] else 0
                 val below = if (y + 3 <= endY) rowCounts[y + 3] else 0
                 if (above >= solidBarThreshold && below >= solidBarThreshold) {
-                    // Re-scan excluding thick solid slabs
                     bestY = -1
                     bestCount = 0
                     for (ry in startY..endY) {
@@ -418,8 +492,16 @@ class DinoVisionEngine(
                 break
             }
         }
-        return if (bestY != -1 && bestCount >= minimumCoverage) bestY else null
+
+        val coverage = bestCount.toFloat() / spanWidth
+        return if (bestY != -1 && bestCount >= minimumCoverage) {
+            GroundDetection(bestY, coverage)
+        } else {
+            GroundDetection(null, coverage)
+        }
     }
+
+    internal fun detectGroundY(frame: FrameBuffer, bgLuma: Int): Int? = detectGround(frame, bgLuma).groundY
 
     private fun detectDinosaur(
         frame: FrameBuffer,
@@ -438,7 +520,6 @@ class DinoVisionEngine(
         var maxY = -1
         var fgTotal = 0
 
-        // Filter out stray single-pixel noise rows/columns (clouds, dust specks) using column mass
         var bestColX = -1
         var bestColCount = 0
         for (x in leftBound until rightBound) {
@@ -456,6 +537,7 @@ class DinoVisionEngine(
 
         // Keep gap tolerance tight so a cactus/bird passing close to the dinosaur's nose is never merged into dinoBox.
         val gapTolerance = (w * 0.004f).toInt().coerceIn(1, 2)
+        val maxDinoWidth = (w * 0.14f).toInt().coerceAtLeast(48)
         var clusterLeft = bestColX
         var lastHit = bestColX
         for (x in (bestColX - 1) downTo leftBound) {
@@ -469,6 +551,7 @@ class DinoVisionEngine(
         var clusterRight = bestColX
         lastHit = bestColX
         for (x in (bestColX + 1) until rightBound) {
+            if (x - clusterLeft >= maxDinoWidth) break
             if (colCounts[x] >= 2) {
                 clusterRight = x
                 lastHit = x
@@ -509,9 +592,6 @@ class DinoVisionEngine(
         }
     }
 
-    /**
-     * Extracts horizontal clusters of foreground pixels in the obstacle corridor ahead of the dino.
-     */
     private fun detectObstacles(
         frame: FrameBuffer,
         bgLuma: Int,
@@ -525,7 +605,6 @@ class DinoVisionEngine(
         val bandTop = (groundY - (h * 0.48f).toInt()).coerceAtLeast(0)
         val bandBottom = (groundY - 2).coerceAtLeast(bandTop + 1)
 
-        // Build vertical foreground projection column by column
         for (x in scanStartX..scanEndX) {
             var count = 0
             for (y in bandTop..bandBottom) {
@@ -626,7 +705,6 @@ class DinoVisionEngine(
         val heightRatio = box.height / h
         val widthToHeight = box.width.toFloat() / box.height.coerceAtLeast(1)
 
-        // Elevated objects detached from the ground line are flying pterodactyls.
         if (clearanceRatio >= 0.075f) {
             return when {
                 clearanceRatio >= 0.25f -> ObstacleKind.BIRD_HIGH
@@ -635,7 +713,6 @@ class DinoVisionEngine(
             }
         }
 
-        // Grounded obstacles are cacti (single small, tall, or multi-cactus cluster).
         return when {
             widthToHeight >= 1.25f -> ObstacleKind.CACTUS_CLUSTER
             heightRatio >= 0.22f -> ObstacleKind.TALL_CACTUS
@@ -643,10 +720,6 @@ class DinoVisionEngine(
         }
     }
 
-    /**
-     * Heuristic check for Chrome's centered restart icon band when the game ends.
-     * Avoids falsely triggering jumps on a frozen Game-Over screen.
-     */
     private fun detectRestartIcon(frame: FrameBuffer, bgLuma: Int, groundY: Int): Boolean {
         val w = frame.width
         val h = frame.height
@@ -666,7 +739,6 @@ class DinoVisionEngine(
         }
         if (total == 0) return false
         val density = fg.toFloat() / total
-        // Restart button box forms a compact high-contrast mark in the exact screen center.
         return density in 0.24f..0.68f
     }
 }
@@ -689,9 +761,6 @@ class ScoreDigitRecognizer(
     private val foregroundDeltaThreshold: Int = 55,
     private val minMatchScore: Float = 0.72f
 ) {
-    /**
-     * Reads up to 6 contiguous digits inside the top-right score band.
-     */
     fun readScore(frame: FrameBuffer, bgLuma: Int): Int? {
         val w = frame.width
         val h = frame.height
@@ -701,7 +770,6 @@ class ScoreDigitRecognizer(
         val roiBottom = (h * 0.22f).toInt()
         if (roiRight - roiLeft < 20 || roiBottom - roiTop < 7) return null
 
-        // Segment vertical runs representing individual characters
         val segments = ArrayList<Pair<Int, Int>>(6)
         var inDigit = false
         var startX = 0
@@ -812,7 +880,6 @@ class ScoreDigitRecognizer(
         const val TEMPLATE_W = 5
         const val TEMPLATE_H = 7
 
-        // Compact 5x7 monospaced pixel-font digit templates matching Press Start 2P / Dino HUD
         val TEMPLATES: Array<String> = arrayOf(
             " ### " + "#   #" + "#  ##" + "# # #" + "##  #" + "#   #" + " ### ", // 0
             "  #  " + " ##  " + "  #  " + "  #  " + "  #  " + "  #  " + " ### ", // 1
@@ -871,7 +938,6 @@ class SpeedEstimator(
         if (prevX != null && prevT != null) {
             val dtMs = timestampMs - prevT
             val dx = prevX - nearestObstacle.bounds.left
-            // Only accept plausible forward motion (new obstacle spawning jumps dx negative)
             if (dtMs in 16L..350L && dx in 1..220) {
                 val measured = (dx / (dtMs / 1000f)).coerceIn(minSpeedPxPerSec, maxSpeedPxPerSec)
                 currentEstimate = currentEstimate * (1f - smoothingAlpha) + measured * smoothingAlpha
@@ -886,10 +952,96 @@ class SpeedEstimator(
 `,
   },
   {
+    path: 'app/src/main/java/com/dragodino/ai/decision/AdaptiveTimingTuner.kt',
+    language: 'kotlin',
+    category: 'Timing & Decision',
+    summary: 'Bounded, explainable rule-based heuristic tuner adjusting reaction offsets from local gameplay outcomes. Explicitly not machine learning.',
+    content: `package com.dragodino.ai.decision
+
+/**
+ * Bounded, explainable rule-based timing adjuster for Adaptive AI mode.
+ *
+ * NOTE: This is NOT machine learning or a neural network. It uses simple, transparent
+ * arithmetic rules constrained to strict millisecond safety bounds.
+ */
+data class AdaptiveAdjustment(
+    val safetyOffsetMs: Float,
+    val leadOffsetMs: Float,
+    val reason: String
+)
+
+object AdaptiveTimingTuner {
+
+    const val MIN_SAFETY_OFFSET_MS = -25f
+    const val MAX_SAFETY_OFFSET_MS = 45f
+    const val MIN_LEAD_OFFSET_MS = -20f
+    const val MAX_LEAD_OFFSET_MS = 40f
+
+    fun adjustAfterGameOver(
+        currentSafetyOffsetMs: Float,
+        currentLeadOffsetMs: Float,
+        lastSpeedPxPerSec: Float,
+        hadCloseCallRecently: Boolean,
+        lastActionWasJump: Boolean
+    ): AdaptiveAdjustment {
+        val nextSafety: Float
+        val nextLead: Float
+        val reason: String
+
+        when {
+            hadCloseCallRecently -> {
+                nextSafety = (currentSafetyOffsetMs + 7f).coerceIn(MIN_SAFETY_OFFSET_MS, MAX_SAFETY_OFFSET_MS)
+                nextLead = (currentLeadOffsetMs + 5f).coerceIn(MIN_LEAD_OFFSET_MS, MAX_LEAD_OFFSET_MS)
+                reason = "Crash followed a close call: increased safety margin (+7 ms) and lead (+5 ms)."
+            }
+            lastSpeedPxPerSec >= 480f -> {
+                nextSafety = (currentSafetyOffsetMs + 5f).coerceIn(MIN_SAFETY_OFFSET_MS, MAX_SAFETY_OFFSET_MS)
+                nextLead = (currentLeadOffsetMs + 4f).coerceIn(MIN_LEAD_OFFSET_MS, MAX_LEAD_OFFSET_MS)
+                reason = "High-speed crash (\${lastSpeedPxPerSec.toInt()} px/s): added early-jump bias (+5/+4 ms)."
+            }
+            !lastActionWasJump -> {
+                nextSafety = (currentSafetyOffsetMs + 6f).coerceIn(MIN_SAFETY_OFFSET_MS, MAX_SAFETY_OFFSET_MS)
+                nextLead = (currentLeadOffsetMs + 2f).coerceIn(MIN_LEAD_OFFSET_MS, MAX_LEAD_OFFSET_MS)
+                reason = "Crash without recent jump trigger: nudged safety buffer (+6 ms) earlier."
+            }
+            else -> {
+                nextSafety = (currentSafetyOffsetMs + 3f).coerceIn(MIN_SAFETY_OFFSET_MS, MAX_SAFETY_OFFSET_MS)
+                nextLead = currentLeadOffsetMs.coerceIn(MIN_LEAD_OFFSET_MS, MAX_LEAD_OFFSET_MS)
+                reason = "Standard crash recovery: gentle safety margin nudge (+3 ms)."
+            }
+        }
+
+        return AdaptiveAdjustment(nextSafety, nextLead, reason)
+    }
+
+    fun adjustAfterLongCleanRun(
+        currentSafetyOffsetMs: Float,
+        currentLeadOffsetMs: Float,
+        runJumps: Long
+    ): AdaptiveAdjustment {
+        if (runJumps < 12L) {
+            return AdaptiveAdjustment(
+                safetyOffsetMs = currentSafetyOffsetMs.coerceIn(MIN_SAFETY_OFFSET_MS, MAX_SAFETY_OFFSET_MS),
+                leadOffsetMs = currentLeadOffsetMs.coerceIn(MIN_LEAD_OFFSET_MS, MAX_LEAD_OFFSET_MS),
+                reason = "Run had fewer than 12 jumps; offsets unchanged."
+            )
+        }
+        val nextSafety = (currentSafetyOffsetMs - 2f).coerceIn(MIN_SAFETY_OFFSET_MS, MAX_SAFETY_OFFSET_MS)
+        val nextLead = (currentLeadOffsetMs - 1f).coerceIn(MIN_LEAD_OFFSET_MS, MAX_LEAD_OFFSET_MS)
+        return AdaptiveAdjustment(
+            safetyOffsetMs = nextSafety,
+            leadOffsetMs = nextLead,
+            reason = "Clean run ($runJumps jumps): trimmed excess buffer (-2/-1 ms) to stay crisp."
+        )
+    }
+}
+`,
+  },
+  {
     path: 'app/src/main/java/com/dragodino/ai/decision/JumpTimingController.kt',
     language: 'kotlin',
     category: 'Timing & Decision',
-    summary: 'Pure Kotlin decision engine computing time-to-impact, latency-compensated jump triggers, duck windows, and cooldowns.',
+    summary: 'Pure Kotlin decision engine computing TTI, confidence gating, consecutive-obstacle boosts, close-call tagging, and preserved cooldowns.',
     content: `package com.dragodino.ai.decision
 
 import com.dragodino.ai.vision.DetectedObstacle
@@ -902,28 +1054,29 @@ data class TimingParameters(
     val estimatedGestureLatencyMs: Float = 45f,
     val jumpLeadBaseMs: Float = 175f,
     val duckLeadBaseMs: Float = 140f,
-    val minJumpCooldownMs: Long = 220L
+    val consecutiveBoostMs: Float = 24f,
+    val minJumpCooldownMs: Long = 220L,
+    val minConfidence: Float = 0.50f
 )
 
 data class TimingDecision(
     val action: PlannedAction,
     val timeToImpactMs: Float?,
     val triggerThresholdMs: Float?,
-    val reason: String
+    val reason: String,
+    val wasCloseCall: Boolean = false,
+    val wasConsecutive: Boolean = false
 )
 
 /**
- * Computes when to jump or duck based on obstacle class, pixel distance, and estimated speed.
- * Pure Kotlin for fast deterministic JVM unit tests.
+ * Computes when to jump or duck based on obstacle class, pixel distance, detection confidence,
+ * consecutive obstacle spacing, and estimated speed. Pure Kotlin for deterministic JVM unit tests.
  */
 class JumpTimingController(
     private var params: TimingParameters = TimingParameters()
 ) {
     private var lastActionTimestampMs: Long = -10_000L
 
-    /**
-     * Updates tuning parameters in place without resetting the active cooldown timer.
-     */
     fun updateParameters(newParams: TimingParameters) {
         params = newParams
     }
@@ -937,7 +1090,9 @@ class JumpTimingController(
         estimatedSpeedPxPerSec: Float,
         dinoPosture: DinoPosture,
         isGameOverScreen: Boolean,
-        nowMs: Long
+        nowMs: Long,
+        confidence: Float = 1f,
+        hasConsecutiveObstacle: Boolean = false
     ): TimingDecision {
         if (isGameOverScreen) {
             return TimingDecision(
@@ -945,6 +1100,15 @@ class JumpTimingController(
                 timeToImpactMs = null,
                 triggerThresholdMs = null,
                 reason = "Game-over icon visible; automatic jumping paused."
+            )
+        }
+
+        if (confidence < params.minConfidence) {
+            return TimingDecision(
+                action = PlannedAction.RUN,
+                timeToImpactMs = null,
+                triggerThresholdMs = null,
+                reason = "Detection confidence (\${(confidence * 100).toInt()}%) below threshold (\${(params.minConfidence * 100).toInt()}%)."
             )
         }
 
@@ -966,19 +1130,17 @@ class JumpTimingController(
             )
         }
 
-        // High birds fly cleanly over the standing dinosaur; never waste a jump.
+        val ttiMs = (nearestObstacle.distanceFromDinoPx / estimatedSpeedPxPerSec) * 1000f
+
         if (nearestObstacle.kind == ObstacleKind.BIRD_HIGH) {
             return TimingDecision(
                 action = PlannedAction.RUN,
-                timeToImpactMs = (nearestObstacle.distanceFromDinoPx / estimatedSpeedPxPerSec) * 1000f,
+                timeToImpactMs = ttiMs,
                 triggerThresholdMs = null,
                 reason = "High bird clears standing dinosaur safely."
             )
         }
 
-        val ttiMs = (nearestObstacle.distanceFromDinoPx / estimatedSpeedPxPerSec) * 1000f
-
-        // Cooldown prevents accidental double-taps while the previous gesture dispatches.
         if (nowMs - lastActionTimestampMs < params.minJumpCooldownMs) {
             return TimingDecision(
                 action = PlannedAction.RUN,
@@ -988,18 +1150,19 @@ class JumpTimingController(
             )
         }
 
-        // Slight adaptive lead boost for wider cactus clusters so the jump clears the tail.
         val clusterExtraMs = when (nearestObstacle.kind) {
             ObstacleKind.CACTUS_CLUSTER -> 28f
             ObstacleKind.TALL_CACTUS -> 16f
             else -> 0f
         }
+        val consecutiveExtraMs = if (hasConsecutiveObstacle) params.consecutiveBoostMs else 0f
 
         val totalLeadMs = when (nearestObstacle.kind) {
             ObstacleKind.BIRD_MID ->
                 params.duckLeadBaseMs + params.estimatedGestureLatencyMs + params.safetyMarginMs
             else ->
-                params.jumpLeadBaseMs + params.estimatedGestureLatencyMs + params.safetyMarginMs + clusterExtraMs
+                params.jumpLeadBaseMs + params.estimatedGestureLatencyMs + params.safetyMarginMs +
+                    clusterExtraMs + consecutiveExtraMs
         }
 
         if (dinoPosture == DinoPosture.AIRBORNE && nearestObstacle.kind != ObstacleKind.BIRD_MID) {
@@ -1018,11 +1181,20 @@ class JumpTimingController(
             } else {
                 PlannedAction.JUMP
             }
+            val closeCall = ttiMs <= (params.estimatedGestureLatencyMs + 55f)
+            val tag = when {
+                closeCall && hasConsecutiveObstacle -> " [close + consecutive]"
+                closeCall -> " [close call]"
+                hasConsecutiveObstacle -> " [consecutive]"
+                else -> ""
+            }
             return TimingDecision(
                 action = action,
                 timeToImpactMs = ttiMs,
                 triggerThresholdMs = totalLeadMs,
-                reason = "TTI \${ttiMs.toInt()} ms <= threshold \${totalLeadMs.toInt()} ms for \${nearestObstacle.kind.label}."
+                reason = "TTI \${ttiMs.toInt()} ms <= threshold \${totalLeadMs.toInt()} ms for \${nearestObstacle.kind.label}\$tag.",
+                wasCloseCall = closeCall,
+                wasConsecutive = hasConsecutiveObstacle
             )
         }
 

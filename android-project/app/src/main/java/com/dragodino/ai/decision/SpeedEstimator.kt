@@ -35,7 +35,6 @@ class SpeedEstimator(
         if (prevX != null && prevT != null) {
             val dtMs = timestampMs - prevT
             val dx = prevX - nearestObstacle.bounds.left
-            // Only accept plausible forward motion (new obstacle spawning jumps dx negative)
             if (dtMs in 16L..350L && dx in 1..220) {
                 val measured = (dx / (dtMs / 1000f)).coerceIn(minSpeedPxPerSec, maxSpeedPxPerSec)
                 currentEstimate = currentEstimate * (1f - smoothingAlpha) + measured * smoothingAlpha

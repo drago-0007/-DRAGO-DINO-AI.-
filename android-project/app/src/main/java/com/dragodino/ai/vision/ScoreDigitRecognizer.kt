@@ -10,9 +10,6 @@ class ScoreDigitRecognizer(
     private val foregroundDeltaThreshold: Int = 55,
     private val minMatchScore: Float = 0.72f
 ) {
-    /**
-     * Reads up to 6 contiguous digits inside the top-right score band.
-     */
     fun readScore(frame: FrameBuffer, bgLuma: Int): Int? {
         val w = frame.width
         val h = frame.height
@@ -22,7 +19,6 @@ class ScoreDigitRecognizer(
         val roiBottom = (h * 0.22f).toInt()
         if (roiRight - roiLeft < 20 || roiBottom - roiTop < 7) return null
 
-        // Segment vertical runs representing individual characters
         val segments = ArrayList<Pair<Int, Int>>(6)
         var inDigit = false
         var startX = 0
@@ -133,7 +129,6 @@ class ScoreDigitRecognizer(
         const val TEMPLATE_W = 5
         const val TEMPLATE_H = 7
 
-        // Compact 5x7 monospaced pixel-font digit templates matching Press Start 2P / Dino HUD
         val TEMPLATES: Array<String> = arrayOf(
             " ### " + "#   #" + "#  ##" + "# # #" + "##  #" + "#   #" + " ### ", // 0
             "  #  " + " ##  " + "  #  " + "  #  " + "  #  " + "  #  " + " ### ", // 1

@@ -64,5 +64,10 @@ data class DetectionSnapshot(
     val plannedAction: PlannedAction,
     val isGameOverScreen: Boolean,
     val statusNote: String,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val confidence: Float = 0f,
+    val groundCoverageRatio: Float = 0f,
+    val contrastDelta: Int = 0,
+    val hasConsecutiveObstacle: Boolean = false,
+    val consecutiveGapPx: Int? = null
 )

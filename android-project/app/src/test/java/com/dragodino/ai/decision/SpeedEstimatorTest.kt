@@ -24,7 +24,6 @@ class SpeedEstimatorTest {
         var t = 1000L
         var x = 400
         var last = 250f
-        // Moving left at 500 px/s => 25 px per 50 ms frame
         repeat(10) {
             last = estimator.update(obsAt(x), t)
             x -= 25
@@ -37,7 +36,6 @@ class SpeedEstimatorTest {
     fun ignoresNegativeJumpWhenNewObstacleSpawns() {
         val estimator = SpeedEstimator(defaultSpeedPxPerSec = 300f)
         estimator.update(obsAt(110), 1000L)
-        // Old obstacle cleared; next obstacle jumps right to x = 410
         val afterSpawn = estimator.update(obsAt(410), 1050L)
         assertEquals(300f, afterSpawn, 0.01f)
     }

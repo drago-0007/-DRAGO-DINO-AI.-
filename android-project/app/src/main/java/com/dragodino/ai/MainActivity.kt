@@ -67,6 +67,7 @@ class MainActivity : ComponentActivity() {
                     onPauseCapture = { ScreenCaptureService.pause(this) },
                     onResumeCapture = { ScreenCaptureService.resume(this) },
                     onStopCapture = { ScreenCaptureService.stop(this) },
+                    onEmergencyStop = { ScreenCaptureService.emergencyStop(this) },
                     onOpenAccessibilitySettings = ::openAccessibilitySettings,
                     onRequestNotificationPermission = ::requestNotificationPermissionOnly,
                     onOpenChrome = ::openChrome
@@ -99,8 +100,15 @@ class MainActivity : ComponentActivity() {
 
     private fun launchMediaProjectionPrompt() {
         RuntimeCoordinator.markRequestingConsent()
-        val intent = ProjectionConsentManager.createConsentIntent(this)
-        mediaProjectionLauncher.launch(intent)
+        runCatching {
+            val intent = ProjectionConsentManager.createConsentIntent(this)
+            mediaProjectionLauncher.launch(intent)
+        }.onFailure { err ->
+            RuntimeCoordinator.reportError(
+                code = "PROJECTION_LAUNCH_FAILED",
+                message = "Could not open Android screen-capture consent dialog: ${err.localizedMessage ?: "system error"}"
+            )
+        }
     }
 
     private fun needsNotificationPermission(): Boolean {
@@ -119,10 +127,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openAccessibilitySettings() {
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching {
+            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        }.onFailure {
+            RuntimeCoordinator.reportError(
+                code = "SETTINGS_UNAVAILABLE",
+                message = "Could not open Android Accessibility Settings on this device."
+            )
         }
-        startActivity(intent)
     }
 
     private fun openChrome() {
@@ -135,7 +150,7 @@ class MainActivity : ComponentActivity() {
         for (pkg in chromePackages) {
             val launchIntent = packageManager.getLaunchIntentForPackage(pkg)
             if (launchIntent != null) {
-                startActivity(launchIntent)
+                runCatching { startActivity(launchIntent) }
                 return
             }
         }

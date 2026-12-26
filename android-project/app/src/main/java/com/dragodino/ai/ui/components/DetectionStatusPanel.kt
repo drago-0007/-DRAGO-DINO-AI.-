@@ -14,10 +14,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.dragodino.ai.core.ControllerUiSnapshot
+import java.util.Locale
 
 @Composable
 fun DetectionStatusPanel(state: ControllerUiSnapshot) {
     val det = state.detection
+    val durationSec = (state.sessionDurationMs / 1000L).coerceAtLeast(0L)
+    val durationFormatted = String.format(Locale.US, "%02d:%02d", durationSec / 60L, durationSec % 60L)
 
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -28,13 +31,24 @@ fun DetectionStatusPanel(state: ControllerUiSnapshot) {
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Detection & Score", style = MaterialTheme.typography.titleMedium)
+            Text("Live Detection & Telemetry", style = MaterialTheme.typography.titleMedium)
 
+            StatusRow("Bot Mode", state.settings.botMode.displayName)
+            StatusRow("Session Duration", durationFormatted)
             StatusRow("Current Score", state.lastScore?.toString() ?: "Unavailable")
+            StatusRow("Jump / Duck Count", "${state.totalDispatchedJumps} / ${state.totalDispatchedDucks}")
+            StatusRow(
+                "Detection Confidence",
+                det?.let { "${(it.confidence * 100).toInt()}%" } ?: "—"
+            )
             StatusRow("Theme Polarity", det?.polarity?.label ?: "—")
             StatusRow("Dino Posture", det?.dinoPosture?.label ?: "—")
             StatusRow("Ground Baseline", det?.groundY?.let { "$it px" } ?: "Not locked")
             StatusRow("Nearest Obstacle", det?.nearestObstacle?.kind?.label ?: "None")
+            StatusRow(
+                "Consecutive Gap",
+                if (det?.hasConsecutiveObstacle == true) "${det.consecutiveGapPx ?: 0} px (tight)" else "Clear"
+            )
             StatusRow(
                 "Obstacle Distance",
                 det?.nearestObstacle?.let { "${it.distanceFromDinoPx} px" } ?: "—"
@@ -47,17 +61,17 @@ fun DetectionStatusPanel(state: ControllerUiSnapshot) {
                 "Time to Impact",
                 det?.timeToImpactMs?.let { "${it.toInt()} ms" } ?: "—"
             )
-            StatusRow("Planned Action", det?.plannedAction?.label ?: "—")
+            StatusRow("Last Action", state.lastAction.label)
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
             StatusRow(
                 "Processing Time",
-                if (state.lastProcessTimeMs > 0f) String.format(java.util.Locale.US, "%.1f ms / frame", state.lastProcessTimeMs) else "—"
+                if (state.lastProcessTimeMs > 0f) String.format(Locale.US, "%.1f ms / frame", state.lastProcessTimeMs) else "—"
             )
             StatusRow(
                 "Capture Rate",
-                if (state.effectiveFps > 0f) String.format(java.util.Locale.US, "%.1f FPS", state.effectiveFps) else "—"
+                if (state.effectiveFps > 0f) String.format(Locale.US, "%.1f FPS", state.effectiveFps) else "—"
             )
             StatusRow(
                 "Capture Resolution",
@@ -66,10 +80,6 @@ fun DetectionStatusPanel(state: ControllerUiSnapshot) {
             StatusRow(
                 "Battery Saver",
                 if (state.powerSaveActive) "Active (FPS capped at 14)" else "Off"
-            )
-            StatusRow(
-                "Dispatched Gestures",
-                "${state.totalDispatchedJumps} jump / ${state.totalDispatchedDucks} duck"
             )
 
             if (det != null) {

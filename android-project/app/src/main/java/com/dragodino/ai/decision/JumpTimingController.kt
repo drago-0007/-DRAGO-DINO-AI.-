@@ -10,28 +10,29 @@ data class TimingParameters(
     val estimatedGestureLatencyMs: Float = 45f,
     val jumpLeadBaseMs: Float = 175f,
     val duckLeadBaseMs: Float = 140f,
-    val minJumpCooldownMs: Long = 220L
+    val consecutiveBoostMs: Float = 24f,
+    val minJumpCooldownMs: Long = 220L,
+    val minConfidence: Float = 0.50f
 )
 
 data class TimingDecision(
     val action: PlannedAction,
     val timeToImpactMs: Float?,
     val triggerThresholdMs: Float?,
-    val reason: String
+    val reason: String,
+    val wasCloseCall: Boolean = false,
+    val wasConsecutive: Boolean = false
 )
 
 /**
- * Computes when to jump or duck based on obstacle class, pixel distance, and estimated speed.
- * Pure Kotlin for fast deterministic JVM unit tests.
+ * Computes when to jump or duck based on obstacle class, pixel distance, detection confidence,
+ * consecutive obstacle spacing, and estimated speed. Pure Kotlin for deterministic JVM unit tests.
  */
 class JumpTimingController(
     private var params: TimingParameters = TimingParameters()
 ) {
     private var lastActionTimestampMs: Long = -10_000L
 
-    /**
-     * Updates tuning parameters in place without resetting the active cooldown timer.
-     */
     fun updateParameters(newParams: TimingParameters) {
         params = newParams
     }
@@ -45,7 +46,9 @@ class JumpTimingController(
         estimatedSpeedPxPerSec: Float,
         dinoPosture: DinoPosture,
         isGameOverScreen: Boolean,
-        nowMs: Long
+        nowMs: Long,
+        confidence: Float = 1f,
+        hasConsecutiveObstacle: Boolean = false
     ): TimingDecision {
         if (isGameOverScreen) {
             return TimingDecision(
@@ -53,6 +56,15 @@ class JumpTimingController(
                 timeToImpactMs = null,
                 triggerThresholdMs = null,
                 reason = "Game-over icon visible; automatic jumping paused."
+            )
+        }
+
+        if (confidence < params.minConfidence) {
+            return TimingDecision(
+                action = PlannedAction.RUN,
+                timeToImpactMs = null,
+                triggerThresholdMs = null,
+                reason = "Detection confidence (${(confidence * 100).toInt()}%) below threshold (${(params.minConfidence * 100).toInt()}%)."
             )
         }
 
@@ -74,19 +86,17 @@ class JumpTimingController(
             )
         }
 
-        // High birds fly cleanly over the standing dinosaur; never waste a jump.
+        val ttiMs = (nearestObstacle.distanceFromDinoPx / estimatedSpeedPxPerSec) * 1000f
+
         if (nearestObstacle.kind == ObstacleKind.BIRD_HIGH) {
             return TimingDecision(
                 action = PlannedAction.RUN,
-                timeToImpactMs = (nearestObstacle.distanceFromDinoPx / estimatedSpeedPxPerSec) * 1000f,
+                timeToImpactMs = ttiMs,
                 triggerThresholdMs = null,
                 reason = "High bird clears standing dinosaur safely."
             )
         }
 
-        val ttiMs = (nearestObstacle.distanceFromDinoPx / estimatedSpeedPxPerSec) * 1000f
-
-        // Cooldown prevents accidental double-taps while the previous gesture dispatches.
         if (nowMs - lastActionTimestampMs < params.minJumpCooldownMs) {
             return TimingDecision(
                 action = PlannedAction.RUN,
@@ -96,18 +106,19 @@ class JumpTimingController(
             )
         }
 
-        // Slight adaptive lead boost for wider cactus clusters so the jump clears the tail.
         val clusterExtraMs = when (nearestObstacle.kind) {
             ObstacleKind.CACTUS_CLUSTER -> 28f
             ObstacleKind.TALL_CACTUS -> 16f
             else -> 0f
         }
+        val consecutiveExtraMs = if (hasConsecutiveObstacle) params.consecutiveBoostMs else 0f
 
         val totalLeadMs = when (nearestObstacle.kind) {
             ObstacleKind.BIRD_MID ->
                 params.duckLeadBaseMs + params.estimatedGestureLatencyMs + params.safetyMarginMs
             else ->
-                params.jumpLeadBaseMs + params.estimatedGestureLatencyMs + params.safetyMarginMs + clusterExtraMs
+                params.jumpLeadBaseMs + params.estimatedGestureLatencyMs + params.safetyMarginMs +
+                    clusterExtraMs + consecutiveExtraMs
         }
 
         if (dinoPosture == DinoPosture.AIRBORNE && nearestObstacle.kind != ObstacleKind.BIRD_MID) {
@@ -126,11 +137,20 @@ class JumpTimingController(
             } else {
                 PlannedAction.JUMP
             }
+            val closeCall = ttiMs <= (params.estimatedGestureLatencyMs + 55f)
+            val tag = when {
+                closeCall && hasConsecutiveObstacle -> " [close + consecutive]"
+                closeCall -> " [close call]"
+                hasConsecutiveObstacle -> " [consecutive]"
+                else -> ""
+            }
             return TimingDecision(
                 action = action,
                 timeToImpactMs = ttiMs,
                 triggerThresholdMs = totalLeadMs,
-                reason = "TTI ${ttiMs.toInt()} ms <= threshold ${totalLeadMs.toInt()} ms for ${nearestObstacle.kind.label}."
+                reason = "TTI ${ttiMs.toInt()} ms <= threshold ${totalLeadMs.toInt()} ms for ${nearestObstacle.kind.label}$tag.",
+                wasCloseCall = closeCall,
+                wasConsecutive = hasConsecutiveObstacle
             )
         }
 

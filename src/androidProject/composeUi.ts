@@ -49,8 +49,8 @@ val DragoTypography = Typography(
     headlineSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 22.sp,
-        lineHeight = 28.sp
+        fontSize = 21.sp,
+        lineHeight = 27.sp
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -138,7 +138,7 @@ fun DragoDinoTheme(
     path: 'app/src/main/java/com/dragodino/ai/ui/MainViewModel.kt',
     language: 'kotlin',
     category: 'Jetpack Compose UI',
-    summary: 'ViewModel exposing RuntimeCoordinator StateFlow, permission checks, calibration updates, and manual fallback gestures.',
+    summary: 'ViewModel exposing RuntimeCoordinator StateFlow, bot modes, manual override, stats reset, permissions, and manual fallback gestures.',
     content: `package com.dragodino.ai.ui
 
 import android.Manifest
@@ -150,6 +150,7 @@ import android.view.accessibility.AccessibilityManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import com.dragodino.ai.control.DinoAccessibilityService
+import com.dragodino.ai.core.BotMode
 import com.dragodino.ai.core.ControllerSettings
 import com.dragodino.ai.core.ControllerUiSnapshot
 import com.dragodino.ai.core.RuntimeCoordinator
@@ -198,8 +199,24 @@ class MainViewModel : ViewModel() {
         }
     }
 
+    fun selectBotMode(mode: BotMode) {
+        RuntimeCoordinator.selectBotMode(mode)
+    }
+
     fun updateSettings(transform: (ControllerSettings) -> ControllerSettings) {
         RuntimeCoordinator.updateSettings(transform)
+    }
+
+    fun setManualOverride(enabled: Boolean) {
+        RuntimeCoordinator.setManualOverride(enabled)
+    }
+
+    fun resetLearnedOffsets() {
+        RuntimeCoordinator.resetLearnedOffsets()
+    }
+
+    fun resetAllStats() {
+        RuntimeCoordinator.resetAllStats()
     }
 
     fun dismissError() {
@@ -234,7 +251,7 @@ class MainViewModel : ViewModel() {
     path: 'app/src/main/java/com/dragodino/ai/ui/DragoDinoScreen.kt',
     language: 'kotlin',
     category: 'Jetpack Compose UI',
-    summary: 'Primary scrollable Jetpack Compose dashboard combining controls, live CV telemetry, permissions, manual fallback, and honest limitations.',
+    summary: 'Responsive 4-tab Jetpack Compose shell covering Dashboard, Modes, Stats, and Setup/Permissions/About.',
     content: `package com.dragodino.ai.ui
 
 import androidx.compose.foundation.layout.Arrangement
@@ -244,8 +261,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -260,12 +285,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.dragodino.ai.ui.components.BotModeSection
+import com.dragodino.ai.ui.components.CalibrationControlsCard
 import com.dragodino.ai.ui.components.CalibrationSheet
 import com.dragodino.ai.ui.components.ControlDeck
 import com.dragodino.ai.ui.components.DetectionStatusPanel
 import com.dragodino.ai.ui.components.LimitationsNotice
 import com.dragodino.ai.ui.components.ManualFallbackPad
 import com.dragodino.ai.ui.components.PermissionsSection
+import com.dragodino.ai.ui.components.StatsSection
+
+private enum class HomeTab(val label: String) {
+    DASHBOARD("Dashboard"),
+    MODES("Modes"),
+    STATS("Stats"),
+    SETUP("Setup")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -275,6 +310,7 @@ fun DragoDinoScreen(
     onPauseCapture: () -> Unit,
     onResumeCapture: () -> Unit,
     onStopCapture: () -> Unit,
+    onEmergencyStop: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenChrome: () -> Unit
@@ -282,18 +318,56 @@ fun DragoDinoScreen(
     val state by viewModel.controllerState.collectAsStateWithLifecycle()
     val perms by viewModel.permissions.collectAsStateWithLifecycle()
     val manualFeedback by viewModel.manualFeedback.collectAsStateWithLifecycle()
+    var activeTab by remember { mutableStateOf(HomeTab.DASHBOARD) }
     var showCalibration by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("DRAGO DINO AI", style = MaterialTheme.typography.headlineSmall) },
+                title = {
+                    Column {
+                        Text("DRAGO DINO AI", style = MaterialTheme.typography.headlineSmall)
+                        Text(
+                            text = "Mode: \${state.settings.botMode.displayName} · Local only",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
                 actions = {
                     TextButton(onClick = { showCalibration = true }) {
                         Text("Tune")
                     }
                 }
             )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = activeTab == HomeTab.DASHBOARD,
+                    onClick = { activeTab = HomeTab.DASHBOARD },
+                    icon = { Icon(Icons.Outlined.Dashboard, contentDescription = null) },
+                    label = { Text(HomeTab.DASHBOARD.label) }
+                )
+                NavigationBarItem(
+                    selected = activeTab == HomeTab.MODES,
+                    onClick = { activeTab = HomeTab.MODES },
+                    icon = { Icon(Icons.Outlined.Tune, contentDescription = null) },
+                    label = { Text(HomeTab.MODES.label) }
+                )
+                NavigationBarItem(
+                    selected = activeTab == HomeTab.STATS,
+                    onClick = { activeTab = HomeTab.STATS },
+                    icon = { Icon(Icons.Outlined.BarChart, contentDescription = null) },
+                    label = { Text(HomeTab.STATS.label) }
+                )
+                NavigationBarItem(
+                    selected = activeTab == HomeTab.SETUP,
+                    onClick = { activeTab = HomeTab.SETUP },
+                    icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                    label = { Text(HomeTab.SETUP.label) }
+                )
+            }
         }
     ) { innerPadding ->
         LazyColumn(
@@ -303,14 +377,6 @@ fun DragoDinoScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item {
-                Text(
-                    text = "Local on-device controller for Google Chrome chrome://dino. Zero cloud APIs.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
             if (state.lastError != null) {
                 item {
                     Surface(
@@ -355,49 +421,86 @@ fun DragoDinoScreen(
                 }
             }
 
-            item {
-                ControlDeck(
-                    phase = state.phase,
-                    canStart = perms.accessibilityEnabled,
-                    onStart = onRequestStartCapture,
-                    onPause = onPauseCapture,
-                    onResume = onResumeCapture,
-                    onStop = onStopCapture
-                )
-            }
+            when (activeTab) {
+                HomeTab.DASHBOARD -> {
+                    item {
+                        ControlDeck(
+                            phase = state.phase,
+                            canStart = perms.accessibilityEnabled,
+                            manualOverrideActive = state.settings.manualOverrideActive,
+                            onStart = onRequestStartCapture,
+                            onPause = onPauseCapture,
+                            onResume = onResumeCapture,
+                            onStop = onStopCapture,
+                            onEmergencyStop = onEmergencyStop,
+                            onToggleManualOverride = viewModel::setManualOverride
+                        )
+                    }
 
-            item {
-                OutlinedButton(
-                    onClick = onOpenChrome,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Open Google Chrome (navigate to chrome://dino)")
+                    item {
+                        OutlinedButton(
+                            onClick = onOpenChrome,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Open Google Chrome (chrome://dino)")
+                        }
+                    }
+
+                    item {
+                        DetectionStatusPanel(state = state)
+                    }
+
+                    item {
+                        ManualFallbackPad(
+                            feedback = manualFeedback,
+                            onTestTap = viewModel::triggerManualTestTap
+                        )
+                    }
                 }
-            }
 
-            item {
-                DetectionStatusPanel(state = state)
-            }
+                HomeTab.MODES -> {
+                    item {
+                        BotModeSection(
+                            selectedMode = state.settings.botMode,
+                            settings = state.settings,
+                            stats = state.stats,
+                            onSelectMode = viewModel::selectBotMode
+                        )
+                    }
+                }
 
-            item {
-                PermissionsSection(
-                    accessibilityEnabled = perms.accessibilityEnabled,
-                    notificationsGranted = perms.notificationsGranted,
-                    chromeInForeground = state.chromeInForeground,
-                    onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                    onRequestNotificationPermission = onRequestNotificationPermission
-                )
-            }
+                HomeTab.STATS -> {
+                    item {
+                        StatsSection(
+                            stats = state.stats,
+                            onResetLearned = viewModel::resetLearnedOffsets,
+                            onResetAll = viewModel::resetAllStats
+                        )
+                    }
+                }
 
-            item {
-                ManualFallbackPad(
-                    feedback = manualFeedback,
-                    onTestTap = viewModel::triggerManualTestTap
-                )
-            }
+                HomeTab.SETUP -> {
+                    item {
+                        PermissionsSection(
+                            accessibilityEnabled = perms.accessibilityEnabled,
+                            notificationsGranted = perms.notificationsGranted,
+                            chromeInForeground = state.chromeInForeground,
+                            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                            onRequestNotificationPermission = onRequestNotificationPermission
+                        )
+                    }
 
-            item {
-                LimitationsNotice()
+                    item {
+                        CalibrationControlsCard(
+                            settings = state.settings,
+                            onUpdate = viewModel::updateSettings
+                        )
+                    }
+
+                    item {
+                        LimitationsNotice()
+                    }
+                }
             }
         }
     }
@@ -416,7 +519,7 @@ fun DragoDinoScreen(
     path: 'app/src/main/java/com/dragodino/ai/ui/components/ControlDeck.kt',
     language: 'kotlin',
     category: 'Jetpack Compose UI',
-    summary: 'Explicit Start, Pause, Resume, and Stop buttons mapped strictly to EnginePhase.',
+    summary: 'Start, Pause, Resume, Stop, Emergency Stop, and Manual Override controls mapped to EnginePhase.',
     content: `package com.dragodino.ai.ui.components
 
 import androidx.compose.foundation.BorderStroke
@@ -426,11 +529,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.dragodino.ai.core.EnginePhase
@@ -439,10 +545,13 @@ import com.dragodino.ai.core.EnginePhase
 fun ControlDeck(
     phase: EnginePhase,
     canStart: Boolean,
+    manualOverrideActive: Boolean,
     onStart: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
-    onStop: () -> Unit
+    onStop: () -> Unit,
+    onEmergencyStop: () -> Unit,
+    onToggleManualOverride: (Boolean) -> Unit
 ) {
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -463,7 +572,7 @@ fun ControlDeck(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 when (phase) {
-                    EnginePhase.IDLE, EnginePhase.ERROR -> {
+                    EnginePhase.IDLE, EnginePhase.ERROR, EnginePhase.EMERGENCY_STOPPED -> {
                         Button(
                             onClick = onStart,
                             enabled = canStart,
@@ -511,6 +620,38 @@ fun ControlDeck(
                     }
                 }
             }
+
+            if (phase == EnginePhase.RUNNING || phase == EnginePhase.PAUSED || phase == EnginePhase.WAITING_FOR_CHROME) {
+                Button(
+                    onClick = onEmergencyStop,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Emergency Stop")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Manual Override", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Keep vision running while blocking automatic taps.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = manualOverrideActive,
+                    onCheckedChange = onToggleManualOverride
+                )
+            }
         }
     }
 }
@@ -520,7 +661,7 @@ fun ControlDeck(
     path: 'app/src/main/java/com/dragodino/ai/ui/components/DetectionStatusPanel.kt',
     language: 'kotlin',
     category: 'Jetpack Compose UI',
-    summary: 'Displays live obstacle class, distance, TTI, polarity, dino posture, frame latency, FPS, and score when available.',
+    summary: 'Displays live obstacle class, distance, TTI, real confidence percentage, consecutive spacing, speed, action, jump count, score, and session duration.',
     content: `package com.dragodino.ai.ui.components
 
 import androidx.compose.foundation.BorderStroke
@@ -537,10 +678,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.dragodino.ai.core.ControllerUiSnapshot
+import java.util.Locale
 
 @Composable
 fun DetectionStatusPanel(state: ControllerUiSnapshot) {
     val det = state.detection
+    val durationSec = (state.sessionDurationMs / 1000L).coerceAtLeast(0L)
+    val durationFormatted = String.format(Locale.US, "%02d:%02d", durationSec / 60L, durationSec % 60L)
 
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -551,13 +695,24 @@ fun DetectionStatusPanel(state: ControllerUiSnapshot) {
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Detection & Score", style = MaterialTheme.typography.titleMedium)
+            Text("Live Detection & Telemetry", style = MaterialTheme.typography.titleMedium)
 
+            StatusRow("Bot Mode", state.settings.botMode.displayName)
+            StatusRow("Session Duration", durationFormatted)
             StatusRow("Current Score", state.lastScore?.toString() ?: "Unavailable")
+            StatusRow("Jump / Duck Count", "\${state.totalDispatchedJumps} / \${state.totalDispatchedDucks}")
+            StatusRow(
+                "Detection Confidence",
+                det?.let { "\${(it.confidence * 100).toInt()}%" } ?: "—"
+            )
             StatusRow("Theme Polarity", det?.polarity?.label ?: "—")
             StatusRow("Dino Posture", det?.dinoPosture?.label ?: "—")
             StatusRow("Ground Baseline", det?.groundY?.let { "\$it px" } ?: "Not locked")
             StatusRow("Nearest Obstacle", det?.nearestObstacle?.kind?.label ?: "None")
+            StatusRow(
+                "Consecutive Gap",
+                if (det?.hasConsecutiveObstacle == true) "\${det.consecutiveGapPx ?: 0} px (tight)" else "Clear"
+            )
             StatusRow(
                 "Obstacle Distance",
                 det?.nearestObstacle?.let { "\${it.distanceFromDinoPx} px" } ?: "—"
@@ -570,17 +725,17 @@ fun DetectionStatusPanel(state: ControllerUiSnapshot) {
                 "Time to Impact",
                 det?.timeToImpactMs?.let { "\${it.toInt()} ms" } ?: "—"
             )
-            StatusRow("Planned Action", det?.plannedAction?.label ?: "—")
+            StatusRow("Last Action", state.lastAction.label)
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
             StatusRow(
                 "Processing Time",
-                if (state.lastProcessTimeMs > 0f) String.format(java.util.Locale.US, "%.1f ms / frame", state.lastProcessTimeMs) else "—"
+                if (state.lastProcessTimeMs > 0f) String.format(Locale.US, "%.1f ms / frame", state.lastProcessTimeMs) else "—"
             )
             StatusRow(
                 "Capture Rate",
-                if (state.effectiveFps > 0f) String.format(java.util.Locale.US, "%.1f FPS", state.effectiveFps) else "—"
+                if (state.effectiveFps > 0f) String.format(Locale.US, "%.1f FPS", state.effectiveFps) else "—"
             )
             StatusRow(
                 "Capture Resolution",
@@ -589,10 +744,6 @@ fun DetectionStatusPanel(state: ControllerUiSnapshot) {
             StatusRow(
                 "Battery Saver",
                 if (state.powerSaveActive) "Active (FPS capped at 14)" else "Off"
-            )
-            StatusRow(
-                "Dispatched Gestures",
-                "\${state.totalDispatchedJumps} jump / \${state.totalDispatchedDucks} duck"
             )
 
             if (det != null) {
@@ -622,6 +773,210 @@ private fun StatusRow(label: String, value: String) {
             text = value,
             style = MaterialTheme.typography.labelMedium
         )
+    }
+}
+`,
+  },
+  {
+    path: 'app/src/main/java/com/dragodino/ai/ui/components/BotModeSection.kt',
+    language: 'kotlin',
+    category: 'Jetpack Compose UI',
+    summary: 'Interactive selector for all 6 bot modes showing the exact underlying reaction, FPS, sensitivity, and confidence parameters.',
+    content: `package com.dragodino.ai.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.dragodino.ai.core.BotMode
+import com.dragodino.ai.core.ControllerSettings
+import com.dragodino.ai.core.GameplayStats
+
+@Composable
+fun BotModeSection(
+    selectedMode: BotMode,
+    settings: ControllerSettings,
+    stats: GameplayStats,
+    onSelectMode: (BotMode) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Bot Operating Modes", style = MaterialTheme.typography.titleMedium)
+        Text(
+            text = "Each mode updates live timing thresholds, capture FPS, contrast sensitivity, and confidence gating.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        BotMode.entries.forEach { mode ->
+            val selected = mode == selectedMode
+            val p = if (mode == BotMode.CUSTOM) null else mode.profile
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(
+                    width = if (selected) 2.dp else 1.dp,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectMode(mode) }
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    RadioButton(
+                        selected = selected,
+                        onClick = { onSelectMode(mode) }
+                    )
+                    Column(
+                        modifier = Modifier.padding(start = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(mode.displayName, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            mode.shortDescription,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val summaryText = if (p != null) {
+                            "Safety \${p.safetyMarginMs.toInt()} ms · Lead \${p.jumpLeadBaseMs.toInt()} ms · \${p.targetFps} FPS · Delta \${p.foregroundDeltaThreshold} · Conf \${(p.minDetectionConfidence * 100).toInt()}%"
+                        } else {
+                            "Current: Safety \${settings.safetyMarginMs.toInt()} ms · Lead \${settings.jumpLeadBaseMs.toInt()} ms · \${settings.targetFps} FPS · Conf \${(settings.minDetectionConfidence * 100).toInt()}%"
+                        }
+                        Text(
+                            summaryText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (mode == BotMode.ADAPTIVE) {
+                            Text(
+                                "Active adaptive offsets: safety \${stats.adaptiveSafetyOffsetMs.toInt()} ms, lead \${stats.adaptiveLeadOffsetMs.toInt()} ms (rule-based, not ML).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+`,
+  },
+  {
+    path: 'app/src/main/java/com/dragodino/ai/ui/components/StatsSection.kt',
+    language: 'kotlin',
+    category: 'Jetpack Compose UI',
+    summary: 'Local gameplay statistics and bounded adaptive rule tuner panel with reset buttons.',
+    content: `package com.dragodino.ai.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.dragodino.ai.core.GameplayStats
+import java.util.Locale
+
+@Composable
+fun StatsSection(
+    stats: GameplayStats,
+    onResetLearned: () -> Unit,
+    onResetAll: () -> Unit
+) {
+    val totalSec = (stats.totalActiveMs / 1000L).coerceAtLeast(0L)
+    val duration = String.format(Locale.US, "%dm %02ds", totalSec / 60L, totalSec % 60L)
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Local Gameplay Statistics", style = MaterialTheme.typography.titleMedium)
+                StatLine("Completed Sessions", stats.sessionsCompleted.toString())
+                StatLine("Total Active Time", duration)
+                StatLine("Best Readable Score", stats.bestReadableScore?.toString() ?: "Unavailable")
+                StatLine("Total Jumps Dispatched", stats.totalJumps.toString())
+                StatLine("Total Ducks Dispatched", stats.totalDucks.toString())
+                StatLine("Consecutive Obstacle Jumps", stats.consecutiveObstacleJumps.toString())
+                StatLine("Close-Call Triggers", stats.closeCallActions.toString())
+                StatLine("Recorded Game-Overs", stats.recordedGameOvers.toString())
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                Text("Rule-Based Adaptive Tuning", style = MaterialTheme.typography.titleMedium)
+                StatLine("Adaptive Safety Offset", String.format(Locale.US, "%+.0f ms", stats.adaptiveSafetyOffsetMs))
+                StatLine("Adaptive Lead Offset", String.format(Locale.US, "%+.0f ms", stats.adaptiveLeadOffsetMs))
+                Text(
+                    text = stats.lastTuningNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Stored strictly on this device. Uses bounded arithmetic rules (not machine learning).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onResetLearned,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Reset Tuning")
+                    }
+                    OutlinedButton(
+                        onClick = onResetAll,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Reset All")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(value, style = MaterialTheme.typography.labelMedium)
     }
 }
 `,
@@ -790,9 +1145,10 @@ fun ManualFallbackPad(
     path: 'app/src/main/java/com/dragodino/ai/ui/components/CalibrationSheet.kt',
     language: 'kotlin',
     category: 'Jetpack Compose UI',
-    summary: 'ModalBottomSheet letting users tune safety margin, latency compensation, ROI crop, target FPS, and duck strategy.',
+    summary: 'Reusable calibration sliders (Timing, Sensitivity, Confidence, ROI, Duck Strategy) shared by both the Setup tab and quick-tune ModalBottomSheet.',
     content: `package com.dragodino.ai.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -806,11 +1162,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.dragodino.ai.core.BotMode
 import com.dragodino.ai.core.ControllerSettings
 import com.dragodino.ai.core.DuckStrategy
 
@@ -830,77 +1188,120 @@ fun CalibrationSheet(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("Vision & Timing Calibration", style = MaterialTheme.typography.titleMedium)
+            CalibrationContent(settings = settings, onUpdate = onUpdate)
+        }
+    }
+}
 
-            CalibrationSlider(
-                label = "Safety Margin",
-                valueText = "\${settings.safetyMarginMs.toInt()} ms",
-                value = settings.safetyMarginMs,
-                range = 10f..160f,
-                onChange = { v -> onUpdate { it.copy(safetyMarginMs = v) } }
+@Composable
+fun CalibrationControlsCard(
+    settings: ControllerSettings,
+    onUpdate: ((ControllerSettings) -> ControllerSettings) -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            CalibrationContent(settings = settings, onUpdate = onUpdate)
+        }
+    }
+}
+
+@Composable
+private fun CalibrationContent(
+    settings: ControllerSettings,
+    onUpdate: ((ControllerSettings) -> ControllerSettings) -> Unit
+) {
+    Text("Calibration & Sensitivity", style = MaterialTheme.typography.titleMedium)
+
+    CalibrationSlider(
+        label = "Safety Margin",
+        valueText = "\${settings.safetyMarginMs.toInt()} ms",
+        value = settings.safetyMarginMs,
+        range = 10f..160f,
+        onChange = { v -> onUpdate { it.copy(botMode = BotMode.CUSTOM, safetyMarginMs = v) } }
+    )
+
+    CalibrationSlider(
+        label = "Estimated Gesture Latency",
+        valueText = "\${settings.estimatedGestureLatencyMs.toInt()} ms",
+        value = settings.estimatedGestureLatencyMs,
+        range = 20f..120f,
+        onChange = { v -> onUpdate { it.copy(botMode = BotMode.CUSTOM, estimatedGestureLatencyMs = v) } }
+    )
+
+    CalibrationSlider(
+        label = "Contrast Sensitivity Delta",
+        valueText = "\${settings.foregroundDeltaThreshold}",
+        value = settings.foregroundDeltaThreshold.toFloat(),
+        range = 28f..90f,
+        onChange = { v -> onUpdate { it.copy(botMode = BotMode.CUSTOM, foregroundDeltaThreshold = v.toInt()) } }
+    )
+
+    CalibrationSlider(
+        label = "Minimum Detection Confidence",
+        valueText = "\${(settings.minDetectionConfidence * 100).toInt()}%",
+        value = settings.minDetectionConfidence,
+        range = 0.25f..0.90f,
+        onChange = { v -> onUpdate { it.copy(botMode = BotMode.CUSTOM, minDetectionConfidence = v) } }
+    )
+
+    CalibrationSlider(
+        label = "Target Capture Rate",
+        valueText = "\${settings.targetFps} FPS",
+        value = settings.targetFps.toFloat(),
+        range = 10f..30f,
+        onChange = { v -> onUpdate { it.copy(botMode = BotMode.CUSTOM, targetFps = v.toInt()) } }
+    )
+
+    CalibrationSlider(
+        label = "ROI Top Boundary",
+        valueText = "\${(settings.roiTopFraction * 100).toInt()}%",
+        value = settings.roiTopFraction,
+        range = 0.05f..0.42f,
+        onChange = { v ->
+            onUpdate {
+                val safeTop = v.coerceAtMost(it.roiBottomFraction - 0.16f)
+                it.copy(roiTopFraction = safeTop)
+            }
+        }
+    )
+
+    CalibrationSlider(
+        label = "ROI Bottom Boundary",
+        valueText = "\${(settings.roiBottomFraction * 100).toInt()}%",
+        value = settings.roiBottomFraction,
+        range = 0.45f..0.88f,
+        onChange = { v ->
+            onUpdate {
+                val safeBottom = v.coerceAtLeast(it.roiTopFraction + 0.16f)
+                it.copy(roiBottomFraction = safeBottom)
+            }
+        }
+    )
+
+    Text("Mid-height Bird Handling", style = MaterialTheme.typography.titleMedium)
+    DuckStrategy.entries.forEach { strategy ->
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RadioButton(
+                selected = settings.duckStrategy == strategy,
+                onClick = { onUpdate { it.copy(duckStrategy = strategy) } }
             )
-
-            CalibrationSlider(
-                label = "Estimated Gesture Latency",
-                valueText = "\${settings.estimatedGestureLatencyMs.toInt()} ms",
-                value = settings.estimatedGestureLatencyMs,
-                range = 20f..120f,
-                onChange = { v -> onUpdate { it.copy(estimatedGestureLatencyMs = v) } }
-            )
-
-            CalibrationSlider(
-                label = "Target Capture Rate",
-                valueText = "\${settings.targetFps} FPS",
-                value = settings.targetFps.toFloat(),
-                range = 10f..30f,
-                onChange = { v -> onUpdate { it.copy(targetFps = v.toInt()) } }
-            )
-
-            CalibrationSlider(
-                label = "ROI Top Boundary",
-                valueText = "\${(settings.roiTopFraction * 100).toInt()}%",
-                value = settings.roiTopFraction,
-                range = 0.05f..0.42f,
-                onChange = { v ->
-                    onUpdate {
-                        val safeTop = v.coerceAtMost(it.roiBottomFraction - 0.16f)
-                        it.copy(roiTopFraction = safeTop)
-                    }
-                }
-            )
-
-            CalibrationSlider(
-                label = "ROI Bottom Boundary",
-                valueText = "\${(settings.roiBottomFraction * 100).toInt()}%",
-                value = settings.roiBottomFraction,
-                range = 0.45f..0.88f,
-                onChange = { v ->
-                    onUpdate {
-                        val safeBottom = v.coerceAtLeast(it.roiTopFraction + 0.16f)
-                        it.copy(roiBottomFraction = safeBottom)
-                    }
-                }
-            )
-
-            Text("Mid-height Bird Handling", style = MaterialTheme.typography.titleMedium)
-            DuckStrategy.entries.forEach { strategy ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = settings.duckStrategy == strategy,
-                        onClick = { onUpdate { it.copy(duckStrategy = strategy) } }
-                    )
-                    Column {
-                        Text(strategy.label, style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            strategy.note,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+            Column {
+                Text(strategy.label, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    strategy.note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
@@ -931,7 +1332,7 @@ private fun CalibrationSlider(
     path: 'app/src/main/java/com/dragodino/ai/ui/components/LimitationsNotice.kt',
     language: 'kotlin',
     category: 'Jetpack Compose UI',
-    summary: 'Transparent in-app notice documenting real Android 14/15 restrictions and Chrome mobile ducking limits.',
+    summary: 'Transparent About, Privacy & Security, and Android 14/15/16 compatibility notice.',
     content: `package com.dragodino.ai.ui.components
 
 import androidx.compose.foundation.BorderStroke
@@ -939,6 +1340,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -957,11 +1359,19 @@ fun LimitationsNotice() {
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text("Known Android & Chrome Limits", style = MaterialTheme.typography.titleMedium)
-            Bullet("MediaProjection consent tokens are single-use on Android 14+. Each new session requires fresh user approval.")
+            Text("About & Privacy", style = MaterialTheme.typography.titleMedium)
+            Bullet("DRAGO DINO AI controls the original Google Chrome chrome://dino game. No clone is bundled.")
+            Bullet("Strictly local on-device processing. Zero INTERNET permission, zero ads, zero cloud APIs.")
+            Bullet("Accessibility window text reading is disabled (canRetrieveWindowContent=false).")
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            Text("Known Android 14–16 & Chrome Limits", style = MaterialTheme.typography.titleMedium)
+            Bullet("MediaProjection consent tokens are single-use on Android 14+. Each session requires fresh user approval.")
+            Bullet("Android 15/16 may invoke foreground-service timeouts; the service shuts down cleanly and asks you to restart.")
             Bullet("Vanilla Chrome Android chrome://dino does not map a native touch gesture to duck; only jump taps are guaranteed.")
-            Bullet("AccessibilityService dispatchGesture() has ~35–100 ms system dispatch latency that increases at high game speeds.")
-            Bullet("Real-device verification is required: ROI bounds and tap anchors vary across display sizes, notches, and Chrome toolbars.")
+            Bullet("AccessibilityService dispatchGesture() adds ~35–100 ms system dispatch latency depending on device load.")
+            Bullet("Real-device calibration is required for ROI bounds, sensitivity, and tap anchors across screen sizes.")
         }
     }
 }
@@ -977,3 +1387,4 @@ private fun Bullet(text: String) {
 `,
   },
 ];
+

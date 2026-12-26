@@ -21,10 +21,12 @@ import android.os.Process
 import android.os.SystemClock
 import android.view.WindowManager
 import com.dragodino.ai.control.DinoAccessibilityService
+import com.dragodino.ai.core.BotMode
 import com.dragodino.ai.core.DuckStrategy
 import com.dragodino.ai.core.EnginePhase
 import com.dragodino.ai.core.ErrorReporter
 import com.dragodino.ai.core.RuntimeCoordinator
+import com.dragodino.ai.decision.AdaptiveTimingTuner
 import com.dragodino.ai.decision.JumpTimingController
 import com.dragodino.ai.decision.SpeedEstimator
 import com.dragodino.ai.decision.TimingParameters
@@ -61,6 +63,11 @@ class ScreenCaptureService : Service() {
     private var lastFpsWindowMs: Long = 0L
     private var processedInWindow: Int = 0
     private var measuredFps: Float = 0f
+    private var sessionStartMs: Long = 0L
+    private var activeRunJumps: Long = 0L
+    private var wasGameOverLastFrame: Boolean = false
+    private var hadCloseCallRecently: Boolean = false
+    private var lastDispatchedAction: PlannedAction = PlannedAction.NONE
 
     private var captureWidth: Int = 0
     private var captureHeight: Int = 0
@@ -71,7 +78,7 @@ class ScreenCaptureService : Service() {
             ErrorReporter.logInfo(TAG, "MediaProjection stopped by system or user.")
             if (!isShuttingDown) {
                 RuntimeCoordinator.reportWarning("Screen capture stopped by Android. Press Start to grant fresh consent.")
-                shutdownAndStopSelf()
+                shutdownAndStopSelf(emergency = false)
             }
         }
     }
@@ -101,6 +108,8 @@ class ScreenCaptureService : Service() {
                     speedEstimator.reset()
                     timingController.reset()
                     lastScoreCheckMs = 0L
+                    wasGameOverLastFrame = false
+                    hadCloseCallRecently = false
                 }
                 val nextPhase = if (RuntimeCoordinator.state.value.chromeInForeground) {
                     EnginePhase.RUNNING
@@ -110,9 +119,20 @@ class ScreenCaptureService : Service() {
                 RuntimeCoordinator.setPhase(nextPhase)
                 CaptureNotifications.update(this, nextPhase.label, isPaused = false)
             }
-            ACTION_STOP -> shutdownAndStopSelf()
+            ACTION_STOP -> shutdownAndStopSelf(emergency = false)
+            ACTION_EMERGENCY_STOP -> {
+                DinoAccessibilityService.instance?.dispatchEmergencyHalt()
+                shutdownAndStopSelf(emergency = true)
+            }
         }
         return START_NOT_STICKY
+    }
+
+    // Android 15+ (API 35) foreground service timeout callback for safe graceful shutdown.
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        ErrorReporter.logWarn(TAG, "Foreground service timeout triggered by Android (type=$fgsType).")
+        RuntimeCoordinator.reportWarning("Android stopped the foreground capture service due to a system timeout.")
+        shutdownAndStopSelf(emergency = false)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -143,8 +163,6 @@ class ScreenCaptureService : Service() {
             return
         }
 
-        // Android 14+ requires startForeground() with FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        // BEFORE obtaining the MediaProjection token.
         val notification = CaptureNotifications.build(
             context = this,
             statusText = "Starting screen capture…",
@@ -178,19 +196,25 @@ class ScreenCaptureService : Service() {
                     code = "PROJECTION_NULL",
                     message = "Android returned a null MediaProjection instance. Consent tokens can only be used once."
                 )
-                shutdownAndStopSelf()
+                shutdownAndStopSelf(emergency = false)
                 return
             }
 
-            // Mandatory on Android 14+: register callback BEFORE createVirtualDisplay()
             projection.registerCallback(projectionCallback, workerHandler)
             mediaProjection = projection
             isPausedByUser = false
+            isShuttingDown = false
+            DinoAccessibilityService.instance?.clearEmergencyHalt()
+            sessionStartMs = SystemClock.elapsedRealtime()
             workerHandler?.post {
                 speedEstimator.reset()
                 timingController.reset()
                 lastScoreCheckMs = 0L
                 cachedScore = null
+                activeRunJumps = 0L
+                wasGameOverLastFrame = false
+                hadCloseCallRecently = false
+                lastDispatchedAction = PlannedAction.NONE
                 recreateVirtualDisplay()
             }
 
@@ -207,14 +231,14 @@ class ScreenCaptureService : Service() {
                 code = "SECURITY_EXCEPTION",
                 message = "Android blocked screen capture: ${se.localizedMessage ?: "security restriction"}"
             )
-            shutdownAndStopSelf()
+            shutdownAndStopSelf(emergency = false)
         } catch (t: Throwable) {
             ErrorReporter.logError(TAG, "Unexpected error starting capture", t)
             RuntimeCoordinator.reportError(
                 code = "CAPTURE_START_FAILED",
                 message = "Could not start screen capture: ${t.localizedMessage ?: "unknown error"}"
             )
-            shutdownAndStopSelf()
+            shutdownAndStopSelf(emergency = false)
         }
     }
 
@@ -239,10 +263,8 @@ class ScreenCaptureService : Service() {
             realWidth = metrics.widthPixels
             realHeight = metrics.heightPixels
         }
-        // Scale density proportionally with half-resolution capture to avoid virtual display distortion.
-        screenDensityDpi = (resources.displayMetrics.densityDpi / 2).coerceAtLeast(120)
 
-        // Half-resolution capture drastically cuts memory bandwidth and battery drain.
+        screenDensityDpi = (resources.displayMetrics.densityDpi / 2).coerceAtLeast(120)
         captureWidth = (realWidth / 2).coerceAtLeast(360)
         captureHeight = (realHeight / 2).coerceAtLeast(240)
 
@@ -282,10 +304,12 @@ class ScreenCaptureService : Service() {
             if (isShuttingDown || isPausedByUser) return
 
             val state = RuntimeCoordinator.state.value
+            if (state.emergencyStopped) return
+
             val powerSave = isPowerSaveActive()
             val settings = state.settings
+            val stats = state.stats
 
-            // Automatically pause active analysis when user navigates away from Chrome
             if (!state.chromeInForeground) {
                 if (state.phase != EnginePhase.WAITING_FOR_CHROME) {
                     RuntimeCoordinator.setPhase(
@@ -306,6 +330,10 @@ class ScreenCaptureService : Service() {
             if (nowMs - lastProcessedMs < minFrameIntervalMs) return
             lastProcessedMs = nowMs
 
+            if (sessionStartMs > 0L) {
+                RuntimeCoordinator.updateSessionDuration(nowMs - sessionStartMs)
+            }
+
             val startNs = SystemClock.elapsedRealtimeNanos()
             val plane = image.planes[0]
             LumaPreprocessor.copyRgbaRoiToLuma(
@@ -320,12 +348,20 @@ class ScreenCaptureService : Service() {
                 destination = frameBuffer
             )
 
-            // Update tuning parameters in place so active jump cooldown state is preserved across frames.
+            visionEngine.setForegroundDeltaThreshold(settings.foregroundDeltaThreshold)
+
+            val adaptiveSafetyOffset = if (settings.botMode == BotMode.ADAPTIVE) stats.adaptiveSafetyOffsetMs else 0f
+            val adaptiveLeadOffset = if (settings.botMode == BotMode.ADAPTIVE) stats.adaptiveLeadOffsetMs else 0f
+
             timingController.updateParameters(
                 TimingParameters(
-                    safetyMarginMs = settings.safetyMarginMs,
+                    safetyMarginMs = (settings.safetyMarginMs + adaptiveSafetyOffset).coerceIn(10f, 190f),
                     estimatedGestureLatencyMs = settings.estimatedGestureLatencyMs,
-                    minJumpCooldownMs = settings.maxJumpCooldownMs
+                    jumpLeadBaseMs = (settings.jumpLeadBaseMs + adaptiveLeadOffset).coerceIn(120f, 270f),
+                    duckLeadBaseMs = settings.duckLeadBaseMs,
+                    consecutiveBoostMs = settings.consecutiveBoostMs,
+                    minJumpCooldownMs = settings.maxJumpCooldownMs,
+                    minConfidence = settings.minDetectionConfidence
                 )
             )
 
@@ -337,35 +373,77 @@ class ScreenCaptureService : Service() {
                 speedEstimator.update(preliminary.nearestObstacle, nowMs)
             }
 
+            // Detect clean Game-Over transition once per crash and update bounded rule-based tuner in Adaptive mode.
+            if (preliminary.isGameOverScreen && !wasGameOverLastFrame) {
+                if (settings.botMode == BotMode.ADAPTIVE) {
+                    val adj = AdaptiveTimingTuner.adjustAfterGameOver(
+                        currentSafetyOffsetMs = stats.adaptiveSafetyOffsetMs,
+                        currentLeadOffsetMs = stats.adaptiveLeadOffsetMs,
+                        lastSpeedPxPerSec = state.detection?.estimatedSpeedPxPerSec ?: 0f,
+                        hadCloseCallRecently = hadCloseCallRecently,
+                        lastActionWasJump = lastDispatchedAction == PlannedAction.JUMP
+                    )
+                    RuntimeCoordinator.recordGameOver(adj.safetyOffsetMs, adj.leadOffsetMs, adj.reason)
+                } else {
+                    RuntimeCoordinator.recordGameOver(null, null, null)
+                }
+                activeRunJumps = 0L
+                hadCloseCallRecently = false
+                lastDispatchedAction = PlannedAction.NONE
+            } else if (!preliminary.isGameOverScreen && wasGameOverLastFrame) {
+                // Fresh run started — clear stale previous run score so dashboard stays honest.
+                cachedScore = null
+                RuntimeCoordinator.clearSessionScore()
+                lastScoreCheckMs = 0L
+            }
+            wasGameOverLastFrame = preliminary.isGameOverScreen
+
             val decision = timingController.decide(
                 nearestObstacle = preliminary.nearestObstacle,
                 estimatedSpeedPxPerSec = speed,
                 dinoPosture = preliminary.dinoPosture,
                 isGameOverScreen = preliminary.isGameOverScreen,
-                nowMs = nowMs
+                nowMs = nowMs,
+                confidence = preliminary.confidence,
+                hasConsecutiveObstacle = preliminary.hasConsecutiveObstacle
             )
 
-            // Score OCR runs at ~4 Hz to save CPU cycles
             if (nowMs - lastScoreCheckMs >= 250L) {
                 lastScoreCheckMs = nowMs
                 cachedScore = scoreRecognizer.readScore(frameBuffer, preliminary.backgroundLuma)
             }
 
-            // Dispatch permitted gesture strictly inside Chrome via AccessibilityService
             val accessibility = DinoAccessibilityService.instance
-            if (accessibility != null && !preliminary.isGameOverScreen) {
+            if (accessibility != null && !preliminary.isGameOverScreen && !settings.manualOverrideActive) {
                 when (decision.action) {
                     PlannedAction.JUMP -> {
-                        accessibility.dispatchTapJump(
+                        val dispatched = accessibility.dispatchTapJump(
                             xFraction = settings.jumpTapXFraction,
                             yFraction = settings.jumpTapYFraction
                         )
-                        RuntimeCoordinator.recordAction(PlannedAction.JUMP)
+                        if (dispatched) {
+                            activeRunJumps++
+                            hadCloseCallRecently = decision.wasCloseCall
+                            lastDispatchedAction = PlannedAction.JUMP
+                            RuntimeCoordinator.recordAction(
+                                action = PlannedAction.JUMP,
+                                wasCloseCall = decision.wasCloseCall,
+                                wasConsecutive = decision.wasConsecutive
+                            )
+                        }
                     }
                     PlannedAction.DUCK -> {
                         if (settings.duckStrategy == DuckStrategy.HOLD_DOWN_SWIPE) {
-                            accessibility.dispatchHoldDuck()
-                            RuntimeCoordinator.recordAction(PlannedAction.DUCK)
+                            val dispatched = accessibility.dispatchHoldDuck()
+                            if (dispatched) {
+                                hadCloseCallRecently = decision.wasCloseCall
+                                lastDispatchedAction = PlannedAction.DUCK
+                                RuntimeCoordinator.recordAction(
+                                    action = PlannedAction.DUCK,
+                                    wasCloseCall = decision.wasCloseCall,
+                                    wasConsecutive = decision.wasConsecutive
+                                )
+                            }
                         } else {
                             RuntimeCoordinator.reportWarning(
                                 "Mid-height bird detected. Vanilla Chrome Android touch mode has no native duck button."
@@ -390,7 +468,7 @@ class ScreenCaptureService : Service() {
                 estimatedSpeedPxPerSec = speed,
                 timeToImpactMs = decision.timeToImpactMs,
                 plannedAction = decision.action,
-                statusNote = decision.reason
+                statusNote = if (settings.manualOverrideActive) "Manual override active — ${decision.reason}" else decision.reason
             )
 
             RuntimeCoordinator.publishDetection(
@@ -413,10 +491,27 @@ class ScreenCaptureService : Service() {
         return pm?.isPowerSaveMode == true
     }
 
-    private fun shutdownAndStopSelf() {
+    private fun shutdownAndStopSelf(emergency: Boolean) {
         if (isShuttingDown) return
         isShuttingDown = true
-        RuntimeCoordinator.setPhase(EnginePhase.STOPPING)
+        RuntimeCoordinator.setPhase(if (emergency) EnginePhase.EMERGENCY_STOPPED else EnginePhase.STOPPING)
+
+        val elapsedSession = if (sessionStartMs > 0L) SystemClock.elapsedRealtime() - sessionStartMs else 0L
+        sessionStartMs = 0L
+
+        if (elapsedSession >= 1_000L) {
+            val state = RuntimeCoordinator.state.value
+            if (state.settings.botMode == BotMode.ADAPTIVE && activeRunJumps >= 12L) {
+                val adj = AdaptiveTimingTuner.adjustAfterLongCleanRun(
+                    currentSafetyOffsetMs = state.stats.adaptiveSafetyOffsetMs,
+                    currentLeadOffsetMs = state.stats.adaptiveLeadOffsetMs,
+                    runJumps = activeRunJumps
+                )
+                RuntimeCoordinator.applyAdaptiveTuning(adj.safetyOffsetMs, adj.leadOffsetMs, adj.reason)
+            }
+            RuntimeCoordinator.completeSession(elapsedSession)
+        }
+        activeRunJumps = 0L
 
         try {
             virtualDisplay?.release()
@@ -432,12 +527,12 @@ class ScreenCaptureService : Service() {
         }
 
         stopForeground(STOP_FOREGROUND_REMOVE)
-        RuntimeCoordinator.resetOnStop()
+        RuntimeCoordinator.resetOnStop(emergency = emergency)
         stopSelf()
     }
 
     override fun onDestroy() {
-        shutdownAndStopSelf()
+        shutdownAndStopSelf(emergency = RuntimeCoordinator.state.value.emergencyStopped)
         workerHandler?.removeCallbacksAndMessages(null)
         workerThread?.quitSafely()
         workerThread = null
@@ -453,6 +548,7 @@ class ScreenCaptureService : Service() {
         const val ACTION_PAUSE = "com.dragodino.ai.action.PAUSE"
         const val ACTION_RESUME = "com.dragodino.ai.action.RESUME"
         const val ACTION_STOP = "com.dragodino.ai.action.STOP"
+        const val ACTION_EMERGENCY_STOP = "com.dragodino.ai.action.EMERGENCY_STOP"
 
         private const val EXTRA_RESULT_CODE = "extra_result_code"
         private const val EXTRA_RESULT_DATA = "extra_result_data"
@@ -470,29 +566,51 @@ class ScreenCaptureService : Service() {
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_RESULT_DATA, resultData)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }.onFailure { err ->
+                RuntimeCoordinator.reportError(
+                    code = "SERVICE_START_FAILED",
+                    message = "Android prevented starting capture service: ${err.localizedMessage ?: "background restriction"}"
+                )
             }
         }
 
         fun pause(context: Context) {
-            context.startService(
-                Intent(context, ScreenCaptureService::class.java).apply { action = ACTION_PAUSE }
-            )
+            runCatching {
+                context.startService(
+                    Intent(context, ScreenCaptureService::class.java).apply { action = ACTION_PAUSE }
+                )
+            }
         }
 
         fun resume(context: Context) {
-            context.startService(
-                Intent(context, ScreenCaptureService::class.java).apply { action = ACTION_RESUME }
-            )
+            runCatching {
+                context.startService(
+                    Intent(context, ScreenCaptureService::class.java).apply { action = ACTION_RESUME }
+                )
+            }
         }
 
         fun stop(context: Context) {
-            context.startService(
-                Intent(context, ScreenCaptureService::class.java).apply { action = ACTION_STOP }
-            )
+            runCatching {
+                context.startService(
+                    Intent(context, ScreenCaptureService::class.java).apply { action = ACTION_STOP }
+                )
+            }
+        }
+
+        fun emergencyStop(context: Context) {
+            RuntimeCoordinator.resetOnStop(emergency = true)
+            runCatching {
+                context.startService(
+                    Intent(context, ScreenCaptureService::class.java).apply { action = ACTION_EMERGENCY_STOP }
+                )
+            }
         }
     }
 }
