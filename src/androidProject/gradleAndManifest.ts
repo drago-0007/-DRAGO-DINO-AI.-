@@ -510,7 +510,7 @@ jobs:
           echo "Verified Android project files in $(pwd)"
 
       - name: Set up JDK 17 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -556,10 +556,36 @@ jobs:
           \${{ steps.gradle_cmd.outputs.cmd }} --version
 
       - name: Run JVM unit tests
-        run: \${{ steps.gradle_cmd.outputs.cmd }} --no-daemon testDebugUnitTest --stacktrace
+        run: |
+          set -o pipefail
+          \${{ steps.gradle_cmd.outputs.cmd }} --no-daemon testDebugUnitTest --console=plain 2>&1 | tee gradle-test.log
 
       - name: Build Android debug APK
-        run: \${{ steps.gradle_cmd.outputs.cmd }} --no-daemon assembleDebug --stacktrace
+        run: |
+          set -o pipefail
+          \${{ steps.gradle_cmd.outputs.cmd }} --no-daemon assembleDebug --console=plain 2>&1 | tee gradle-build.log
+
+      - name: Write failure summary
+        if: failure()
+        run: |
+          {
+            echo "## Build / Test Failure Summary"
+            echo ""
+            for log in gradle-test.log gradle-build.log; do
+              if [ -f "$log" ]; then
+                echo "### $log"
+                echo '\`\`\`text'
+                MATCHES=$(grep -nE '^> Task .* FAILED|^FAILURE:|^e: |^ERROR:|AAPT:|Execution failed for task|AssertionError|Exception|Caused by:|What went wrong|FAILED$' -A 3 "$log" | head -n 100 || true)
+                if [ -n "$MATCHES" ]; then
+                  printf '%s\n' "$MATCHES"
+                else
+                  tail -n 80 "$log"
+                fi
+                echo '\`\`\`'
+                echo ""
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
@@ -577,6 +603,17 @@ jobs:
           path: |
             app/build/reports/tests/testDebugUnitTest/
             app/build/test-results/testDebugUnitTest/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Upload Gradle build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DragoDinoAI-build-log
+          path: |
+            gradle-test.log
+            gradle-build.log
           retention-days: 30
           if-no-files-found: ignore
 `,
