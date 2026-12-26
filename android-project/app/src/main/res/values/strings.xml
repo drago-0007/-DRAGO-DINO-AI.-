@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">DRAGO DINO AI</string>
+    <string name="accessibility_service_label">DRAGO DINO AI Gesture Controller</string>
+    <string name="accessibility_service_description">
+        Allows DRAGO DINO AI to send permitted tap gestures strictly inside Google Chrome
+        for the original chrome://dino game when you explicitly press Start.
+        Window text content is never read. It inspects only the foreground app package name
+        so control pauses immediately whenever you leave Chrome.
+    </string>
+    <string name="notification_channel_name">Screen Capture Controller</string>
+    <string name="notification_channel_description">
+        Shows live status and Pause, Resume, and Stop controls while screen capture is active.
+    </string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_stop">Stop</string>
+</resources>

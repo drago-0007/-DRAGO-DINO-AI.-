@@ -1,0 +1,6 @@
+{
+  "name": "DRAGO DINO AI",
+  "description": "Complete native Kotlin and Jetpack Compose Android controller project for Chrome Dino (chrome://dino) with MediaProjection screen capture, local computer vision, AccessibilityService controls, unit tests, and an interactive companion project studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
