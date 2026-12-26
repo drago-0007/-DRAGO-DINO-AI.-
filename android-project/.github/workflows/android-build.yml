@@ -1,4 +1,4 @@
-name: Android Debug Build
+name: Android Debug APK Build
 
 on:
   push:
@@ -7,46 +7,99 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: android-debug-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
-    name: Test & Build Debug APK
+  build-android:
+    name: Test & Build DRAGO DINO AI Debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Verify project directory and Gradle config
+        run: |
+          test -f settings.gradle.kts
+          test -f build.gradle.kts
+          test -f app/build.gradle.kts
+          test -f gradle/libs.versions.toml
+          test -f gradle/wrapper/gradle-wrapper.properties
+          echo "Verified Android project files in $(pwd)"
+
+      - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Ensure Android SDK 35 platform and build-tools are installed
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "ANDROID_HOME is not set on runner." >&2
+            exit 1
+          fi
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          else
+            echo "sdkmanager not found; relying on preinstalled SDK at $SDK_ROOT"
+          fi
 
       - name: Set up Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
 
-      - name: Run unit tests and assembleDebug
+      - name: Select Gradle wrapper or pinned Gradle binary
+        id: gradle_cmd
         run: |
-          if [ -f ./gradlew ]; then
+          if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x ./gradlew
-            ./gradlew --no-daemon testDebugUnitTest assembleDebug
+            echo "cmd=./gradlew" >> "$GITHUB_OUTPUT"
+            echo "Using repository Gradle wrapper (./gradlew)"
           else
-            gradle --no-daemon testDebugUnitTest assembleDebug
+            echo "cmd=gradle" >> "$GITHUB_OUTPUT"
+            echo "gradlew or gradle-wrapper.jar is absent; using Gradle 8.10.2 from setup-gradle"
           fi
 
-      - name: Upload debug APK
+      - name: Show Java and Gradle versions
+        run: |
+          java -version
+          ${{ steps.gradle_cmd.outputs.cmd }} --version
+
+      - name: Run JVM unit tests
+        run: ${{ steps.gradle_cmd.outputs.cmd }} --no-daemon testDebugUnitTest --stacktrace
+
+      - name: Build Android debug APK
+        run: ${{ steps.gradle_cmd.outputs.cmd }} --no-daemon assembleDebug --stacktrace
+
+      - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: DragoDinoAI-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
           if-no-files-found: error
 
-      - name: Upload unit test reports
+      - name: Upload JVM unit test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DragoDinoAI-unit-test-reports
-          path: app/build/reports/tests/testDebugUnitTest/
+          name: DragoDinoAI-test-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+          retention-days: 30
           if-no-files-found: ignore
