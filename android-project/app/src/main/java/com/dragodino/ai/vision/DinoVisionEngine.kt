@@ -244,7 +244,8 @@ class DinoVisionEngine(
         }
         if (bestColX == -1 || bestColCount < 3) return null
 
-        val gapTolerance = (w * 0.015f).toInt().coerceAtLeast(3)
+        // Keep gap tolerance tight so a cactus/bird passing close to the dinosaur's nose is never merged into dinoBox.
+        val gapTolerance = (w * 0.004f).toInt().coerceIn(1, 2)
         var clusterLeft = bestColX
         var lastHit = bestColX
         for (x in (bestColX - 1) downTo leftBound) {
